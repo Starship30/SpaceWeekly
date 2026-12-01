@@ -1,18 +1,26 @@
 # SpaceWeekly
 
-Source checkpoint: **3.1.0demo** (weekly launch research, narration rules and optional resident Qwen TTS; no new EXE package).
+SpaceWeekly 是面向航天资讯制作的 Windows 桌面软件，覆盖新闻筛选、发射综述、口播制作和视频导出。
 
-当前源码桌面采用 **资料 → 稿件 → 配音与画面 → 导出** 四页固定导航，可自由切换。新闻与发射范围独立保留，工具共用工作区及草稿状态。操作迁移与验收限制见 [桌面制作流程](tools/DESKTOP_WORKFLOW.md)。现有下载包仍是下述旧版，本轮未重新打包。
+## Windows v3.1.4
 
-[Published Windows releases](https://github.com/Starship30/SpaceWeekly/releases)
+- [下载 Windows x64 安装程序](https://github.com/Starship30/SpaceWeekly/releases/download/v3.1.4/Starship30.SpaceWeekly-win-x64-Setup.exe)
+- [v3.1.4 发布页与其他附件](https://github.com/Starship30/SpaceWeekly/releases/tag/v3.1.4)
 
-Current local build: **SpaceWeekly_v3.0.3_Windows_x64_SearchFix.zip**. See [SearchFix notes](RELEASE_NOTES_3.0.3_SearchFix.md) and [3.0.3 release notes](RELEASE_NOTES_3.0.3.md).
+安装包已修复备用安装向导的协议确认流程。此前已下载 v3.1.4 的用户可以从发布页重新下载。
 
-SpaceWeekly V3.0.3 AI Workflow Edition is an AI Aerospace News Workspace.
+## 桌面制作流程
 
-It collects aerospace RSS feeds, Space.com web news and Spaceflight News API articles, screens news importance,
-generates content only for retained items, and exports Word/Markdown weekly
-reports.
+1. **资料**：筛选本期新闻和发射任务，核对原始资料。
+2. **稿件**：编排新闻和发射段落，编辑事实原稿、屏幕文字及最终朗读。
+3. **配音与画面**：配置 Qwen TTS，导入背景音乐，预览口播与画面。
+4. **导出**：按勾选范围导出整期 MP4，也可按需导出分项素材。
+
+四页共用工作区和草稿状态。更多操作见 [桌面制作流程](tools/DESKTOP_WORKFLOW.md)。
+
+当前源码包含发射卫星数量修复。数量优先采用本期人工填写和有效的结构化数据，再读取 LL2 原始说明中明确写出的总数。资料、预览、导出和新生成口播共享该结果。此项源码修复尚未打入 v3.1.4 下载包。
+
+## 历史版本
 
 ## Windows V3.0.3
 
