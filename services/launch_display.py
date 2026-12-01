@@ -207,8 +207,19 @@ def resolve_launch(item,entries=None):
     result['payload']=edits['payload'] if 'payload' in edits else text(payload,'payload',entries)
     amounts=[p.get('amount') for p in payloads]
     count=sum(amounts) if amounts and all(type(n) is int and n>=0 for n in amounts) else None
-    result['payload_count']=edits.get('payload_count',count)
-    result['quantity_source']='本期人工确认' if 'payload_count' in edits else 'LL2 rocket.payloads[].amount' if count is not None else 'LL2未提供载荷明细或有效数量；未从介绍推断'
+    if 'payload_count' in edits:
+        count,source=edits['payload_count'],'本期人工确认'
+    elif count is not None:
+        source='LL2 rocket.payloads[].amount'
+    else:
+        source='LL2 未提供明确的卫星总数'
+        # shortcut: only accept a leading batch-total statement, extend for other verified LL2 formats.
+        batch=re.match(r'\s*A\s+batch\s+of\s+([1-9][0-9]{0,5})\s+satellites?'
+                       r'(?:\s+for\s+[\w -]+?\s+(?:mega-)?constellation(?:\s+[-–—]\s+[^\d.!?\r\n]+)?)?'
+                       r'\s*(?:[.!?]|$)',str(raw.get('description') or ''),re.I)
+        if batch and int(batch[1])<=100000:
+            count,source=int(batch[1]),'LL2 原始任务说明'
+    result.update(payload_count=count,quantity_source=source)
     result['summary']=edits.get('summary',manual.get('summary') or record.get('summary',''))
     result['description_translation']=translated_field(item,'description',str(raw.get('description','') or '')).get('translation','')
     result['title']=edits.get('title',result['rocket'])

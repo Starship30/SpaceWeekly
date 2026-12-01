@@ -1,19 +1,22 @@
 """Actual saved problematic records, plus explicit boundary cases; no invented confirmations."""
 from copy import deepcopy
+from dataclasses import replace
 import json,tempfile,unittest
 from pathlib import Path
 from unittest.mock import patch
 import resources
 from services.launch_display import resolve_launch,place
 from services import launch_roundup as roundup
+from services.cancellation import CancellationToken
 from services.roundup_style import payload_count
+from services.settings import default_settings
 
 class LaunchReworkTests(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory(dir='build');self.addCleanup(self.temp.cleanup)
         self.root=Path(self.temp.name);p=patch.object(resources,'_WORKSPACE_PATH',self.root);p.start();self.addCleanup(p.stop)
         self.rows=json.loads(Path('tests/fixtures/launch_records_20261108.json').read_text(encoding='utf8'))
-    def test_real_records_do_not_use_descriptions_or_unproven_one(self):
+    def test_real_records_do_not_count_unproven_numbers(self):
         for row in self.rows:
             before=deepcopy(row);view=resolve_launch(row)
             self.assertEqual(row,before)
@@ -45,6 +48,49 @@ class LaunchReworkTests(unittest.TestCase):
             flight['amount']=amount;self.assertIsNone(resolve_launch(launch_context(raw))['payload_count'])
         flight['amount']=3;raw['rocket']['payloads'].append(dict(payload=dict(name='Second payload')))
         self.assertIsNone(resolve_launch(launch_context(raw))['payload_count'])
+    def test_original_batch_total_reaches_new_script_without_rewriting_saved_material(self):
+        description="A batch of 27 satellites for the Starlink mega-constellation - SpaceX's project for space-based Internet communication system."
+        legacy=dict(self.rows[0],english_name='Starlink Group 15-15',description=description,payload=description,payloads=[])
+        legacy.pop('source_original')
+        legacy.pop('edition_fields')
+        draft=roundup.create_draft(dict(items=[legacy],complete=False),'2026-11-01','2026-11-07')
+        task=draft['snapshot']['items'][0]
+        view=resolve_launch(task)
+        self.assertEqual((view['payload_count'],view['payload']),(27,''))
+        self.assertEqual(view['field_sources']['payload_count'],'LL2 原始任务说明')
+        roundup.apply_segments(draft,roundup.local_script(draft,'offline'))
+        saved=draft['segments'][1]
+        saved.update(spoken='人工编辑保留',edited=True,audio={'file':'existing.wav'})
+        before=deepcopy(saved)
+        settings=replace(default_settings(),deepseek_api_key='')
+        new=roundup.generate_script(draft,settings,CancellationToken(),single_id=saved['id'])
+        self.assertIn('搭载二十七颗卫星',new[0]['spoken'])
+        self.assertEqual(saved,before)
+        self.assertEqual(task['description'],description)
+
+    def test_payload_count_precedence_and_ambiguous_numbers(self):
+        row=dict(self.rows[0],english_name='Starlink Group 15-15',payloads=[dict(name='卫星型号 15',amount=4)],
+                 description='A batch of 27 satellites.')
+        row['source_original']['description']=row['description']
+        row['description']='A batch of 44 satellites.'
+        self.assertEqual(payload_count(row),(4,'LL2 rocket.payloads[].amount'))
+        row['payloads'][0]['amount']=None
+        self.assertEqual(payload_count(row),(27,'LL2 原始任务说明'))
+        row.update(edition_version=2,edition_fields={'payload_count':31})
+        self.assertEqual(payload_count(row),(31,'本期人工确认'))
+        row['edition_fields']['payload_count']=None
+        self.assertEqual(payload_count(row),(None,'本期人工确认'))
+        row['edition_fields'].clear()
+        for description in ('Starlink Group 15-15 carries satellites to a 530 km orbit.',
+                            'A batch of 27 satellites and 2 other satellites.',
+                            'A batch of 27-30 satellites.',
+                            'An earlier mission deployed a batch of 27 satellites.'):
+            with self.subTest(description=description):
+                row['source_original']['description']=description
+                self.assertIsNone(payload_count(row)[0])
+        draft=roundup.create_draft(dict(items=[row],complete=False),'2026-11-01','2026-11-07')
+        script=roundup.local_script(draft,'offline')
+        self.assertNotIn('颗卫星',script[1]['spoken'])
     def test_participating_agencies_do_not_become_customer_or_manufacturer(self):
         from feeds.launches import launch_context
         raw=dict(launch_service_provider=dict(name='Launch operator'),rocket=dict(configuration=dict(manufacturer=dict(name='Rocket manufacturer'))),mission=dict(agencies=[dict(name='Participating agency')]))

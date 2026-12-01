@@ -45,7 +45,7 @@ RIGHT_MASK=Image.new('L',(RIGHT_BOX[2]-RIGHT_BOX[0],RIGHT_BOX[3]-RIGHT_BOX[1]))
 ImageDraw.Draw(RIGHT_MASK).rounded_rectangle((0,0,RIGHT_MASK.width-1,RIGHT_MASK.height-1),radius=29,fill=255)
 DEFAULT_CARD_GAP=round(RIGHT_MASK.height/4)
 SHOT_VERSION=2
-RENDER_VERSION='launch-reference-layout-v5'
+RENDER_VERSION='launch-reference-layout-v5.1'
 SHORT_SHOT_SECONDS=3.0
 
 
@@ -374,7 +374,7 @@ def render_scene(draft,scene):
             if state:=recovery.get(stage):
                 metrics.append((label,{'success':'成功','failure':'失败','partial':'部分失败'}[state],
                                 LAUNCH_SUCCESS if state=='success' else LAUNCH_ERROR))
-        metrics.append(('卫星数量',str(quantity) if quantity is not None else '—',TEXT))
+        metrics.append(('卫星数量',str(quantity) if quantity is not None else '待确认',TEXT if quantity is not None else MUTED))
         tile_width=(detail_width-16*(len(metrics)-1))/len(metrics)
         for number,(label,value,color) in enumerate(metrics):
             x=round(left+number*(tile_width+16));edge=round(x+tile_width)

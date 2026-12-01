@@ -425,11 +425,11 @@ class ProductionWorkspace(QWidget):
         self.launch_summary.setText((names['summary'] or translated or '暂无已核实的中文简介。')[:400])
         self.launch_summary.setToolTip('双击表格名称或按 F2 修改。原始名称和资料可在完整出处中查看。')
         orbit=roundup.event_context(item,self.roundup.draft)['orbit']
-        quantity=str(names['payload_count']) if names['payload_count'] is not None else names['quantity_source']
+        quantity='待确认' if names['payload_count'] is None else str(names['payload_count'])
         facts=(('location','发射地点',names['location'],True),
                ('agency','机构',names['provider']+'（'+(names['organization_type'] or '类型待核对')+'）',False),
                ('payload','载荷',names['payload'] or '缺少对应载荷名称',True),
-               ('count','数量',quantity,False),('orbit','目标轨道',orbit or '待补充',True))
+               ('count','数量',f"{quantity}（{names['quantity_source']}）",False),('orbit','目标轨道',orbit or '待补充',True))
         rows=[]
         for key,title,value,stacked in facts:
             self.launch_details.set_icon(key,detail_icon(key,colors['text_subtle']))

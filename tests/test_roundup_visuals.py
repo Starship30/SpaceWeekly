@@ -181,7 +181,7 @@ class RoundupVisualsTests(unittest.TestCase):
                 self.assertNotIn('SPACEWEEKLY',labels);self.assertIn('每周发射综述',labels)
                 self.assertNotIn('不回收',labels)
                 self.assertEqual('一级回收' in labels,reusable)
-                self.assertTrue({'发射结果','卫星数量','—'}<=set(labels))
+                self.assertTrue({'发射结果','卫星数量','待确认'}<=set(labels))
                 daily=next(call for call in paint.call_args_list if '每日发射次数' in call.args[1])
                 tile=next(call for call in paint.call_args_list if call.args[1]=='卫星数量')
                 self.assertGreater(daily.args[2][1],tile.args[2][1])
