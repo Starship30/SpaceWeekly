@@ -52,21 +52,21 @@ from ui.theme import THEME_SYSTEM
 class SettingsDialog(ProductionComponent):
     """Sectioned settings dialog for user and advanced configuration."""
 
-    def __init__(self, settings: AppSettings, parent=None) -> None:
+    def __init__(self, settings: AppSettings, parent=None, *, embedded: bool = False) -> None:
         super().__init__(parent)
+        self._embedded = embedded
+        self.workflow_embedded = embedded
         self.original_settings = settings
         self.setWindowTitle(tr("settings"))
-        self.resize(1040, 760)
-        self.setMinimumSize(900, 680)
+        if not embedded:
+            self.resize(1040, 760)
+            self.setMinimumSize(900, 680)
         self._set_icon()
         self._create_fields(settings)
         self._build_layout()
 
     def settings(self) -> AppSettings:
         """Return edited settings."""
-        selected_body = self.body_mode_group.checkedButton()
-        body_mode = selected_body.property("mode") if selected_body else "original"
-
         return replace(
             self.original_settings,
             deepseek_api_key=self.api_key_edit.text().strip(),
@@ -91,45 +91,21 @@ class SettingsDialog(ProductionComponent):
             read_timeout=self.read_timeout_spin.value(),
             retry_count=self.retry_count_spin.value(),
             debug_ai_enabled=self.debug_ai_check.isChecked(),
-            sqlite_path=self.sqlite_edit.text().strip(),
             output_dir=self.output_edit.text().strip(),
-            export_sqlite=self.sqlite_check.isChecked(),
+            export_sqlite=False,
             export_markdown=self.markdown_check.isChecked(),
             export_word=self.word_check.isChecked(),
-            export_premiere=self.premiere_check.isChecked(),
-            include_title=self.include_title_check.isChecked(),
-            include_source=self.include_source_check.isChecked(),
-            include_published=self.include_published_check.isChecked(),
-            include_link=self.include_link_check.isChecked(),
-            include_score=self.include_importance_check.isChecked(),
-            include_summary=self.include_summary_check.isChecked(),
-            include_keywords=self.include_keywords_check.isChecked(),
-            include_body=self.include_body_check.isChecked(),
-            include_original=self.include_original_check.isChecked(),
-            body_mode=str(body_mode),
+            export_premiere=False,
             theme_mode=str(self.theme_mode_combo.currentData()),
-            language=str(self.language_combo.currentData()),
-            news_event_date_check_enabled=self.news_date_check.isChecked(),
-            date_mode="custom" if self.news_custom_radio.isChecked() else str(self.date_mode_combo.currentData()),
-            start_date=self.start_date_edit.date().toString("yyyy-MM-dd"),
-            end_date=self.end_date_edit.date().toString("yyyy-MM-dd"),
+            language="zh_CN",
             release_mode=self.release_mode_check.isChecked(),
-            launch_range="custom" if self.launch_custom_radio.isChecked() else str(self.launch_range_combo.currentData()),
-            launch_start_date=self.launch_start_date_edit.date().toString("yyyy-MM-dd"),
-            launch_end_date=self.launch_end_date_edit.date().toString("yyyy-MM-dd"),
             aerospace_translation_enabled=self.aerospace_translation_check.isChecked(),
             aerospace_translation_mode=str(self.aerospace_translation_mode_combo.currentData()),
             display_timezone=str(self.display_timezone_combo.currentData()),
+            video_workflow="complete",
         )
 
     def accept(self) -> None:
-        for custom, start, end in [
-            (self.news_custom_radio, self.start_date_edit, self.end_date_edit),
-            (self.launch_custom_radio, self.launch_start_date_edit, self.launch_end_date_edit),
-        ]:
-            if custom.isChecked() and start.date() > end.date():
-                self.report_error( tr("settings"), tr("date.range.invalid"))
-                return
         super().accept()
 
     def _set_icon(self) -> None:
@@ -197,38 +173,10 @@ class SettingsDialog(ProductionComponent):
             self.search_api_key_edit.clear()
             self.search_api_key_edit.setEnabled(self.search_provider_combo.currentData() in ('brave', 'deepseek'))
         self.search_provider_combo.currentIndexChanged.connect(select_search_provider)
-        self.sqlite_edit = QLineEdit(settings.sqlite_path)
         self.output_edit = QLineEdit(settings.output_dir)
-        self.sqlite_check = self._check("", settings.export_sqlite)
         self.markdown_check = self._check("", settings.export_markdown)
         self.word_check = self._check("", settings.export_word)
-        self.premiere_check = self._check("", settings.export_premiere)
-        self.include_title_check = self._check(tr("include.title"), settings.include_title)
-        self.include_source_check = self._check(tr("include.source"), settings.include_source)
-        self.include_published_check = self._check(tr("include.published"), settings.include_published)
-        self.include_link_check = self._check(tr("include.link"), settings.include_link)
-        self.include_importance_check = self._check(tr("include.score"), settings.include_score)
-        self.include_summary_check = self._check(tr("include.summary"), settings.include_summary)
-        self.include_keywords_check = self._check(tr("include.keywords"), settings.include_keywords)
-        self.include_body_check = self._check(tr("include.body"), settings.include_body)
-        self.include_original_check = self._check(tr("include.original"), settings.include_original)
         self.theme_mode_combo = self._theme_mode_combo(settings.theme_mode)
-        self.language_combo = self._language_combo(settings.language)
-        self.news_date_check = self._check(tr("news.event_date_check"), settings.news_event_date_check_enabled)
-        self.news_date_check.setToolTip(tr("news.event_date_check.hint"))
-        self.date_mode_combo = self._date_mode_combo(settings.date_mode)
-        self.start_date_edit = date_edit(settings.start_date, -6)
-        self.end_date_edit = date_edit(settings.end_date, 0)
-        self.body_mode_group = QButtonGroup(self)
-        self.launch_range_combo = self._launch_range_combo(settings.launch_range)
-        self.launch_start_date_edit = date_edit(settings.launch_start_date, -6)
-        self.launch_end_date_edit = date_edit(settings.launch_end_date, 0)
-        self.news_range_selector, self.news_custom_radio = self._range_selector(
-            settings.date_mode, self.date_mode_combo, self.start_date_edit, self.end_date_edit
-        )
-        self.launch_range_selector, self.launch_custom_radio = self._range_selector(
-            settings.launch_range, self.launch_range_combo, self.launch_start_date_edit, self.launch_end_date_edit
-        )
         self.display_timezone_combo = self._display_timezone_combo(
             settings.display_timezone
         )
@@ -267,16 +215,18 @@ class SettingsDialog(ProductionComponent):
         content.setSpacing(14)
         self.stack = QStackedWidget()
 
+        self.appearance_page = self._appearance_page()
+        self.ai_page = self._ai_page()
+        self.network_page = self._network_page()
+        self.advanced_page = self._advanced_page()
+        self.about_page = self._about_page()
+
         for title, page in [
-            (tr("appearance"), self._appearance_page()),
-            (tr("ai"), self._ai_page()),
-            (tr("prompt"), self._prompt_page()),
-            (tr("export"), self._export_page()),
-            (tr("news.settings"), self._news_page()),
-            (tr("launch.settings"), self._launch_page()),
-            (tr("network"), self._network_page()),
-            (tr("advanced"), self._advanced_page()),
-            (tr("about"), self._about_page()),
+            ("外观与工作区", self.appearance_page),
+            ("AI 模型", self.ai_page),
+            ("联网搜索与网络", self.network_page),
+            ("高级选项", self.advanced_page),
+            ("关于", self.about_page),
         ]:
             self.nav.addItem(title)
             self.nav.item(self.nav.count() - 1).setSizeHint(QSize(160, 48))
@@ -291,21 +241,21 @@ class SettingsDialog(ProductionComponent):
         content.addWidget(self.nav)
         content.addWidget(self.stack, 1)
         main.addLayout(content, 1)
-        buttons = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Ok
-            | QDialogButtonBox.StandardButton.Cancel
-        )
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setText(tr("save"))
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setObjectName("PrimaryButton")
-        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(tr("cancel"))
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        main.addWidget(buttons)
+        if not self._embedded:
+            buttons = QDialogButtonBox(
+                QDialogButtonBox.StandardButton.Ok
+                | QDialogButtonBox.StandardButton.Cancel
+            )
+            buttons.button(QDialogButtonBox.StandardButton.Ok).setText(tr("save"))
+            buttons.button(QDialogButtonBox.StandardButton.Ok).setObjectName("PrimaryButton")
+            buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(tr("cancel"))
+            buttons.accepted.connect(self.accept)
+            buttons.rejected.connect(self.reject)
+            main.addWidget(buttons)
 
     def _appearance_page(self) -> QWidget:
-        page, layout = self._form_page(tr("appearance"))
+        page, layout = self._form_page("外观与工作区")
         layout.addRow(tr("theme"), self.theme_mode_combo)
-        layout.addRow(tr("language"), self.language_combo)
         self.workspace_button = QPushButton(tr("reset.workspace"))
         self.workspace_button.clicked.connect(self._reset_workspace)
         layout.addRow(self.workspace_button)
@@ -420,7 +370,7 @@ class SettingsDialog(ProductionComponent):
     def _about_page(self) -> QWidget:
         page, layout = self._form_page(tr("about"))
         self.about_layout = layout
-        self.about_index = 8
+        self.about_index = 4
         layout.addRow(
             tr("version"),
             QLabel(f"v{app_version()} Professional Edition"),
@@ -644,7 +594,6 @@ class SettingsDialog(ProductionComponent):
 
         if dialog.exec():
             self.original_settings = load_settings()
-            self.sqlite_edit.setText(self.original_settings.sqlite_path)
             self.output_edit.setText(self.original_settings.output_dir)
             QMessageBox.information(self, "SpaceWeekly", tr("workspace.updated"))
 

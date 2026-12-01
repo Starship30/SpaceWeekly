@@ -1,14 +1,11 @@
 from pathlib import Path
 
-from PySide6.QtCore import QLocale
-from PySide6.QtWidgets import QButtonGroup
 from PySide6.QtWidgets import QFileDialog
 from PySide6.QtWidgets import QHBoxLayout
 from PySide6.QtWidgets import QLabel
 from PySide6.QtWidgets import QLineEdit
 from PySide6.QtWidgets import QMessageBox
 from PySide6.QtWidgets import QPushButton
-from PySide6.QtWidgets import QRadioButton
 from PySide6.QtWidgets import QVBoxLayout
 from PySide6.QtWidgets import QWizard
 from PySide6.QtWidgets import QWizardPage
@@ -28,13 +25,11 @@ class FirstRunWizard(QWizard):
         self.resize(760,520)
         self.setMinimumSize(680,460)
         self.workspace: Path | None = None
-        self.language = _detect_system_language()
-        set_ui_language(self.language)
-        self.language_page = _LanguagePage(self)
+        self.language = "zh_CN"
+        set_ui_language("zh_CN")
         self.welcome_page = _WelcomePage()
         self.workspace_page = _WorkspacePage(self)
         self.complete_page = _CompletePage()
-        self.addPage(self.language_page)
         self.addPage(self.welcome_page)
         self.addPage(self.workspace_page)
         self.addPage(self.complete_page)
@@ -42,9 +37,9 @@ class FirstRunWizard(QWizard):
         self.setOption(QWizard.WizardOption.NoBackButtonOnLastPage)
         self.retranslate()
 
-    def set_wizard_language(self, language: str) -> None:
-        self.language = language
-        set_ui_language(language)
+    def set_wizard_language(self, _language: str = "zh_CN") -> None:
+        self.language = "zh_CN"
+        set_ui_language("zh_CN")
         self.retranslate()
 
     def reject(self):
@@ -60,53 +55,11 @@ class FirstRunWizard(QWizard):
         self.setButtonText(QWizard.WizardButton.CancelButton, tr("wizard.cancel"))
 
         for page in [
-            self.language_page,
             self.welcome_page,
             self.workspace_page,
             self.complete_page,
         ]:
             page.retranslate()
-
-
-class _LanguagePage(QWizardPage):
-    def __init__(self, wizard: FirstRunWizard) -> None:
-        super().__init__()
-        self._wizard = wizard
-        self.description = QLabel()
-        self.description.setWordWrap(True)
-        self.language_group = QButtonGroup(self)
-        self.chinese_button = QRadioButton("简体中文")
-        self.english_button = QRadioButton("English")
-        self.language_group.addButton(self.chinese_button)
-        self.language_group.addButton(self.english_button)
-
-        layout = QVBoxLayout(self)
-        layout.addWidget(self.description)
-        layout.addWidget(self.chinese_button)
-        layout.addWidget(self.english_button)
-        layout.addStretch(1)
-
-        if wizard.language == "zh_CN":
-            self.chinese_button.setChecked(True)
-        else:
-            self.english_button.setChecked(True)
-
-        self.chinese_button.toggled.connect(self._language_changed)
-        self.english_button.toggled.connect(self._language_changed)
-
-    def retranslate(self) -> None:
-        self.setTitle(tr("wizard.language.title"))
-        self.description.setText(tr("wizard.language.text"))
-        self.chinese_button.setText(tr("chinese"))
-        self.english_button.setText(tr("english"))
-
-    def _language_changed(self, *_args) -> None:
-        if self.chinese_button.isChecked():
-            self._wizard.set_wizard_language("zh_CN")
-            return
-
-        if self.english_button.isChecked():
-            self._wizard.set_wizard_language("en_US")
 
 
 class _WelcomePage(QWizardPage):
@@ -228,27 +181,3 @@ class _CompletePage(QWizardPage):
     def retranslate(self) -> None:
         self.setTitle(tr("wizard.complete.title"))
         self.label.setText(tr("wizard.complete.text"))
-
-
-def _detect_system_language() -> str:
-    locale = QLocale.system()
-    values = [
-        locale.name(),
-        locale.bcp47Name(),
-        locale.nativeLanguageName(),
-        locale.languageToString(locale.language()),
-    ]
-    normalized = " ".join(value.lower() for value in values if value)
-
-    if (
-        "zh_cn" in normalized
-        or "zh-hans" in normalized
-        or "hans" in normalized
-        or "simplified" in normalized
-        or "chinese" in normalized
-        or "中文" in normalized
-        or "简体" in normalized
-    ):
-        return "zh_CN"
-
-    return "en_US"

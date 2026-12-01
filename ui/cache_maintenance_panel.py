@@ -147,7 +147,7 @@ class CacheMaintenancePanel(QWidget):
         off=box.addButton('关闭定期提醒',QMessageBox.ButtonRole.DestructiveRole)
         def chosen(_):
             if box.clickedButton()==view:
-                self.workspace.show_settings();self.workspace.settings_tabs.setCurrentWidget(self)
+                self.workspace.show_settings();self.workspace.settings_nav.setCurrentRow(3)
             elif box.clickedButton()==off:self.enabled.setChecked(False)
             else:cache.snooze()
             self.reminder=None;box.deleteLater()

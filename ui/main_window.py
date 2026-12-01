@@ -36,7 +36,7 @@ class MainWindow(QMainWindow):
 
     def _attach_workspace(self):
         self.feed_panel=self.production.feed_panel;self.dashboard_panel=self.production.dashboard;self.log_panel=self.production.log
-        self.roundup_dialog=self.production.roundup;self.video_dialog=self.production.cards
+        self.roundup_dialog=self.production.roundup
         self.production.close_ready.connect(self._close_ready)
         self.production.update_ready.connect(self._apply_update)
         self.production.uninstall_ready.connect(self._uninstall)
@@ -101,7 +101,7 @@ class MainWindow(QMainWindow):
     # Existing command callers now route to pages, without opening modal production windows.
     def _open_launch_roundup(self):
         self.production.content.setCurrentIndex(1);self.production.navigation.setCurrentRow(1)
-    def _open_video_cards(self):self.production.media_route(1)
+    def _open_video_cards(self):self.production.media_route(0)
     def _open_settings(self):self.production.show_settings()
     def _open_prompt_studio(self):self.production.open_rules()
     def _start_report(self):self.production.guard(self.production.start_news_write)

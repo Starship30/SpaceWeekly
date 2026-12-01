@@ -65,8 +65,10 @@ class IntroPreviewWorker(QThread):
 
 
 class VideoIntroDialog(ProductionComponent):
-    def __init__(self, output, parent=None):
+    def __init__(self, output, parent=None, *, embedded: bool = False):
         super().__init__(parent)
+        self._embedded = embedded
+        self.workflow_embedded = embedded
         self.output = Path(output)
         self.template = self.output/'intro-template.json'
         self.worker = None
@@ -86,11 +88,15 @@ class VideoIntroDialog(ProductionComponent):
         self._logo_key = object()
         self._logo_data = None
         self.setWindowTitle(tr('video.intro'))
-        self.resize(1080, 920)
-        self.setMinimumSize(900, 820)
+        if not self._embedded:
+            self.resize(1080, 920)
+            self.setMinimumSize(900, 820)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 22, 24, 22)
-        layout.setSpacing(14)
+        if self._embedded:
+            layout.setContentsMargins(0, 0, 0, 0)
+        else:
+            layout.setContentsMargins(24, 22, 24, 22)
+        layout.setSpacing(12 if self._embedded else 14)
         self.inputs = QWidget()
         self.inputs.setObjectName('SettingsCard')
         self.inputs.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
@@ -140,7 +146,7 @@ class VideoIntroDialog(ProductionComponent):
         inputs.addWidget(note)
         self.preview = QLabel()
         self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.preview.setMinimumSize(640, 320)
+        self.preview.setMinimumSize(320, 180) if self._embedded else self.preview.setMinimumSize(640, 320)
         inputs.addWidget(self.preview, 1)
         playback = QHBoxLayout()
         self.preview_play = QPushButton(tr('video.play'))
@@ -183,9 +189,10 @@ class VideoIntroDialog(ProductionComponent):
         self.cancel.hide()
         self.cancel.clicked.connect(self._cancel)
         row.addWidget(self.cancel)
-        close = QPushButton(tr('video.close'))
-        close.clicked.connect(self.reject)
-        row.addWidget(close)
+        if not self._embedded:
+            close = QPushButton(tr('video.close'))
+            close.clicked.connect(self.reject)
+            row.addWidget(close)
         layout.addLayout(row)
         self.refresh = QTimer(self)
         self.refresh.setSingleShot(True)

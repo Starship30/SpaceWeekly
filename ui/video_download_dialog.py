@@ -174,8 +174,10 @@ class BilibiliLoginDialog(QDialog):
 
 
 class VideoDownloadDialog(ProductionComponent):
-    def __init__(self, workspace, snapshot_items=(), parent=None):
+    def __init__(self, workspace, snapshot_items=(), parent=None, *, embedded: bool = False):
         super().__init__(parent)
+        self._embedded = embedded
+        self.workflow_embedded = embedded
         self.workspace = Path(workspace)
         self.worker = None
         self.info = None
@@ -186,8 +188,9 @@ class VideoDownloadDialog(ProductionComponent):
         self._network = QNetworkAccessManager(self)
         self._replies = set()
         self.setWindowTitle(tr('video_download.title'))
-        self.resize(960, 760)
-        self.setMinimumSize(760, 620)
+        if not self._embedded:
+            self.resize(960, 760)
+            self.setMinimumSize(760, 620)
         self.snapshot_items = list(snapshot_items)
         self._restore_pending = True
         self._build_ui(snapshot_items)
@@ -365,7 +368,8 @@ class VideoDownloadDialog(ProductionComponent):
         self.cancel.hide()
         footer.addWidget(self.download)
         footer.addWidget(self.cancel)
-        footer.addWidget(self._button('close', self.reject))
+        if not self._embedded:
+            footer.addWidget(self._button('close', self.reject))
         outer.addLayout(footer)
         self._update_download()
 

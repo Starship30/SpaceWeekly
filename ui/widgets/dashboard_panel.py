@@ -34,9 +34,11 @@ class DashboardPanel(QWidget):
 
     settings_changed = Signal()
     start_requested = Signal()
+    edit_episode_requested = Signal()
 
-    def __init__(self, settings: AppSettings, parent=None) -> None:
+    def __init__(self, settings: AppSettings, parent=None, *, embedded: bool = False) -> None:
         super().__init__(parent)
+        self._embedded = embedded
         self.setObjectName("WorkspacePanel")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self._build_ui()
@@ -136,7 +138,8 @@ class DashboardPanel(QWidget):
         self.report_title_line.textChanged.connect(
             lambda _text: self.settings_changed.emit()
         )
-        form.addRow(tr("report.title"), self.report_title_line)
+        if not self._embedded:
+            form.addRow(tr("report.title"), self.report_title_line)
         self.news_limit_combo = RoundedComboBox()
         self.news_limit_combo.addItem(tr("news.limit.custom"), "custom")
         self.news_limit_combo.addItem(tr("news.limit.unlimited"), "unlimited")
@@ -156,18 +159,33 @@ class DashboardPanel(QWidget):
         limit_hint.setWordWrap(True)
         controls_layout.addWidget(limit_hint)
         controls_layout.addWidget(self._filter_level_box())
-        news_frame, self.date_mode_combo, self.start_date_edit, self.end_date_edit = self._range_box(
+        self.news_frame, self.date_mode_combo, self.start_date_edit, self.end_date_edit = self._range_box(
             "dashboard.news.range", NEWS_DATE_RANGES,
         )
-        launch_frame, self.launch_range_combo, self.launch_start_date_edit, self.launch_end_date_edit = self._range_box(
+        self.launch_frame, self.launch_range_combo, self.launch_start_date_edit, self.launch_end_date_edit = self._range_box(
             "dashboard.launch.range", LAUNCH_DATE_RANGES,
         )
         self.news_date_check = QCheckBox(tr("news.event_date_check"))
         self.news_date_check.setToolTip(tr("news.event_date_check.hint"))
         self.news_date_check.toggled.connect(lambda: self.settings_changed.emit())
-        news_frame.layout().addWidget(self.news_date_check)
-        controls_layout.addWidget(news_frame)
-        controls_layout.addWidget(launch_frame)
+        controls_layout.addWidget(self.news_date_check)
+        self.date_banner = QFrame()
+        self.date_banner.setObjectName("SubtlePanel")
+        banner_row = QHBoxLayout(self.date_banner)
+        banner_row.setContentsMargins(12, 10, 12, 10)
+        banner_row.setSpacing(10)
+        self.date_banner_label = QLabel("统计日期由顶部「本期设置」统一管理")
+        self.date_banner_label.setObjectName("MutedText")
+        self.date_banner_label.setWordWrap(True)
+        banner_row.addWidget(self.date_banner_label, 1)
+        edit_dates_btn = QPushButton("修改本期设置")
+        edit_dates_btn.setObjectName("TextButton")
+        edit_dates_btn.clicked.connect(self.edit_episode_requested.emit)
+        banner_row.addWidget(edit_dates_btn)
+        self.date_banner.hide()
+        controls_layout.addWidget(self.date_banner)
+        controls_layout.addWidget(self.news_frame)
+        controls_layout.addWidget(self.launch_frame)
         controls_layout.addStretch(1)
         scroll.setMinimumWidth(controls.minimumSizeHint().width() + scroll.verticalScrollBar().sizeHint().width())
         action_row = QHBoxLayout()

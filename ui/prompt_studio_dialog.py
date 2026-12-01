@@ -41,13 +41,16 @@ PROMPT_LABELS = {
 class PromptStudioDialog(ProductionComponent):
     """Prompt editor and local tester."""
 
-    def __init__(self, settings: AppSettings, parent=None) -> None:
+    def __init__(self, settings: AppSettings, parent=None, *, embedded: bool = False) -> None:
         super().__init__(parent)
+        self._embedded = embedded
+        self.workflow_embedded = embedded
         self.original_settings = settings
         self.presets = load_presets() or [default_preset()]
         self.current_type = PROMPT_TYPES[0]
         self.setWindowTitle(tr("prompt.studio"))
-        self.resize(980, 680)
+        if not embedded:
+            self.resize(980, 680)
         self._build_ui()
         self._load_current_prompt()
 
@@ -97,15 +100,16 @@ class PromptStudioDialog(ProductionComponent):
         self.type_list.blockSignals(True)
         self.type_list.setCurrentRow(0)
         self.type_list.blockSignals(False)
-        buttons = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Ok
-            | QDialogButtonBox.StandardButton.Cancel
-        )
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setText(tr("prompt.apply"))
-        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(tr("cancel"))
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        if not self._embedded:
+            buttons = QDialogButtonBox(
+                QDialogButtonBox.StandardButton.Ok
+                | QDialogButtonBox.StandardButton.Cancel
+            )
+            buttons.button(QDialogButtonBox.StandardButton.Ok).setText(tr("prompt.apply"))
+            buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(tr("cancel"))
+            buttons.accepted.connect(self.accept)
+            buttons.rejected.connect(self.reject)
+            layout.addWidget(buttons)
 
     def _splitter(self) -> QSplitter:
         splitter = QSplitter(Qt.Orientation.Horizontal)

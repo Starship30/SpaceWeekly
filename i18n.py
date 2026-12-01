@@ -7,11 +7,11 @@ _LANGUAGE = DEFAULT_LANGUAGE
 _MESSAGES: dict[str, str] | None = None
 
 
-def set_language(language: str) -> None:
-    """Set active GUI language."""
+def set_language(_language: str = DEFAULT_LANGUAGE) -> None:
+    """Keep active GUI language fixed to Simplified Chinese."""
     global _LANGUAGE, _MESSAGES
 
-    _LANGUAGE = language if language in {"zh_CN", "en_US"} else DEFAULT_LANGUAGE
+    _LANGUAGE = DEFAULT_LANGUAGE
     _MESSAGES = None
 
 
