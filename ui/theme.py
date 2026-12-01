@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import os
+from pathlib import Path
 from string import Template
 
 from PySide6.QtCore import QObject
@@ -8,15 +10,18 @@ from PySide6.QtCore import Signal
 from PySide6.QtGui import QFont
 from PySide6.QtGui import QColor
 from PySide6.QtGui import QPalette
+from PySide6.QtGui import QFontDatabase
 from PySide6.QtWidgets import QApplication
 
-from resources import resource_path
+from resources import resource_path, bundled_resource_path
 
 
 THEME_SYSTEM = "system"
 THEME_LIGHT = "light"
 THEME_DARK = "dark"
 THEME_MODES = {THEME_SYSTEM, THEME_LIGHT, THEME_DARK}
+WORKSPACE_GAP=12
+TYPE_SIZES=dict(page_type=26,section_type=16,body_type=14,muted_type=12)
 
 
 @dataclass(frozen=True)
@@ -28,8 +33,8 @@ class Theme:
 LIGHT_THEME = Theme(
     name=THEME_LIGHT,
     colors={
-        "window_bg": "#f3f5fa",
-        "sidebar_bg": "#e7edf8",
+        "window_bg": "#f5f6f9",
+        "sidebar_bg": "#f0f3f8",
         "panel_bg": "#ffffff",
         "panel_alt_bg": "#f8fafc",
         "control_bg": "#ffffff",
@@ -37,7 +42,7 @@ LIGHT_THEME = Theme(
         "control_pressed_bg": "#eaeef2",
         "border": "#e3e8f2",
         "border_strong": "#d6deeb",
-        "text": "#17233c",
+        "text": "#222b3d",
         "text_muted": "#65738b",
         "text_subtle": "#6e7781",
         "accent": "#4468e8",
@@ -46,7 +51,8 @@ LIGHT_THEME = Theme(
         "primary_hover": "#3656c8",
         "primary_border": "#4468e8",
         "on_primary": "#ffffff",
-        "selection_text": "#ffffff",
+        "selection_text": "#3159d8",
+        "selection_bg": "#eaf0ff",
         "input_shadow": "#eef2f6",
         "log_info": "#2563eb",
         "log_success": "#16833a",
@@ -58,30 +64,31 @@ LIGHT_THEME = Theme(
 DARK_THEME = Theme(
     name=THEME_DARK,
     colors={
-        "window_bg": "#121827",
-        "sidebar_bg": "#0e1422",
-        "panel_bg": "#1a2235",
-        "panel_alt_bg": "#161e30",
-        "control_bg": "#202a40",
-        "control_hover_bg": "#343c46",
-        "control_pressed_bg": "#3c4652",
-        "border": "#3a434f",
-        "border_strong": "#4a5563",
-        "text": "#e6edf3",
-        "text_muted": "#b6c2cf",
-        "text_subtle": "#8d99a6",
-        "accent": "#5b9dff",
+        "window_bg": "#121a29",
+        "sidebar_bg": "#151e2e",
+        "panel_bg": "#1b2536",
+        "panel_alt_bg": "#202b3e",
+        "control_bg": "#202b3e",
+        "control_hover_bg": "#293850",
+        "control_pressed_bg": "#314160",
+        "border": "#2a374c",
+        "border_strong": "#33425b",
+        "text": "#e5eaf2",
+        "text_muted": "#91a0b5",
+        "text_subtle": "#8493a9",
+        "accent": "#528ff5",
         "accent_hover": "#75adff",
-        "primary": "#7094ff",
-        "primary_hover": "#8aabff",
-        "primary_border": "#7094ff",
+        "primary": "#528ff5",
+        "primary_hover": "#6ca7ff",
+        "primary_border": "#528ff5",
         "on_primary": "#10172a",
-        "selection_text": "#0d1117",
+        "selection_text": "#b7ccff",
+        "selection_bg": "#263652",
         "input_shadow": "#1c2229",
         "log_info": "#79b8ff",
-        "log_success": "#72d987",
+        "log_success": "#28b879",
         "log_warning": "#f4bf75",
-        "log_error": "#ff8b8b",
+        "log_error": "#e45b64",
     },
 )
 
@@ -96,8 +103,21 @@ class ThemeManager(QObject):
         self.app = app
         self.app.setStyle("Fusion")
         font = QFont()
-        font.setFamilies(["Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei"])
-        font.setPointSize(10)
+        families = ["Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI"]
+        fallback = self.app.property('spaceweeklyFallbackFonts')
+        if fallback is None:
+            if 'Microsoft YaHei UI' not in QFontDatabase.families() and os.environ.get('WINDIR'):
+                system_fonts = Path(os.environ['WINDIR']) / 'Fonts'
+                for filename in ('msyh.ttc', 'msyhbd.ttc'):
+                    path = system_fonts / filename
+                    if path.is_file():
+                        QFontDatabase.addApplicationFont(str(path))
+            path = bundled_resource_path('assets', 'fonts', 'NotoSansCJKsc-Bold.otf')
+            identifier = QFontDatabase.addApplicationFont(str(path)) if path.exists() else -1
+            fallback = QFontDatabase.applicationFontFamilies(identifier) if identifier >= 0 else []
+            self.app.setProperty('spaceweeklyFallbackFonts', fallback)
+        font.setFamilies(families + list(fallback))
+        font.setPixelSize(TYPE_SIZES['body_type'])
         self.app.setFont(font)
         self.mode = THEME_SYSTEM
         self.theme = LIGHT_THEME
@@ -106,6 +126,7 @@ class ThemeManager(QObject):
     def apply(self, mode: str) -> Theme:
         self.mode = mode if mode in THEME_MODES else THEME_SYSTEM
         self.theme = self._resolve_theme()
+        self.app.setProperty('spaceweeklyThemeColors',self.theme.colors)
         self._apply_palette(self.theme)
         self.app.setStyleSheet(self._render_stylesheet(self.theme))
         self.theme_changed.emit(self.theme)
@@ -160,7 +181,9 @@ class ThemeManager(QObject):
 
         return Template(style_path.read_text(encoding="utf-8")).safe_substitute(
             **theme.colors,
+            **TYPE_SIZES,
             check_icon=resource_path("assets", "ui-check.svg").as_posix(),
+            minus_icon=resource_path("assets", "ui-minus.svg").as_posix(),
             arrow_down=resource_path("assets", "ui-arrow-down.svg").as_posix(),
             arrow_up=resource_path("assets", "ui-arrow-up.svg").as_posix(),
         )
@@ -178,6 +201,6 @@ class ThemeManager(QObject):
         palette.setColor(QPalette.ColorRole.Button, QColor(colors["control_bg"]))
         palette.setColor(QPalette.ColorRole.ButtonText, QColor(colors["text"]))
         palette.setColor(QPalette.ColorRole.BrightText, QColor(colors["log_error"]))
-        palette.setColor(QPalette.ColorRole.Highlight, QColor(colors["accent"]))
+        palette.setColor(QPalette.ColorRole.Highlight, QColor(colors["selection_bg"]))
         palette.setColor(QPalette.ColorRole.HighlightedText, QColor(colors["selection_text"]))
         self.app.setPalette(palette)

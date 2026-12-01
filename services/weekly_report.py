@@ -1,5 +1,6 @@
 import logging
 import re
+from copy import deepcopy
 from dataclasses import replace
 from datetime import date
 from datetime import timedelta
@@ -37,12 +38,13 @@ from services.feed_manager import enabled_feeds
 from services.prompt_manager import find_preset
 from services.prompt_manager import prompt_value, render_prompt
 from services.news_dates import verify_news_dates
+from services.launch_research import LaunchResearchService, confirmed_values, display_names
 from services.settings import AppSettings
 from services.settings import apply_settings
 from services.settings import load_settings
 from translator.translator import Translator
-from utils.time import parse_datetime
-from utils.text import clean_ai_text
+from utils.time import _timezone, parse_datetime
+from utils.text import clean_ai_text, mission_display_name
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +55,8 @@ def generate_weekly(
     export_markdown_enabled: bool | None = None,
     export_word_enabled: bool | None = None,
     cancel_token: CancellationToken | None = None,
+    *, prepared: dict | None = None, collect_only: bool = False,
+    defer_exports: bool = False, result_callback=None, narration_skip=None, progress=None,
 ) -> list[Article]:
     """Generate a report with separate AI screening and content stages."""
 
@@ -63,10 +67,13 @@ def generate_weekly(
     set_language(settings.language)
     logger.setLevel(logging.DEBUG if not settings.release_mode else logging.NOTSET)
     apply_settings(settings)
+    if prepared and not prepared_scope_matches(prepared.get('source_scope'), settings):
+        raise ValueError('资料日期范围已变化；请重新采集或恢复原范围，未隐式刷新资料')
+    source_scope = deepcopy(prepared['source_scope']) if prepared and prepared.get('source_scope') else prepared_scope(settings)
     logger.info("SpaceWeekly v%s", app_version())
     logger.info("AI Model: %s", settings.deepseek_model or "-")
 
-    if _ai_configured(settings):
+    if _ai_configured(settings) and not collect_only:
         settings = _resolve_runtime_model(settings, token)
 
     if export_sqlite:
@@ -80,58 +87,73 @@ def generate_weekly(
         selected_feeds = feeds if feeds is not None else enabled_feeds()
     markdown_enabled = _enabled(export_markdown_enabled, settings.export_markdown)
     word_enabled = _enabled(export_word_enabled, settings.export_word)
-    date_range = _date_range(settings)
+    date_range = tuple(source_scope['news']) if source_scope['news'] else None
     web_feeds = [feed for feed in selected_feeds if SpaceComWebProvider.handles(feed.rss)]
     api_feeds = [feed for feed in selected_feeds if SpaceflightNewsProvider.handles(feed.rss)]
-    launch_video_items = [] if settings.export_premiere else None
-    rss_news, launch_articles = get_news(
-        [feed for feed in selected_feeds if feed not in web_feeds and feed not in api_feeds],
-        settings.rss_limit,
-        settings.launch_range,
-        token,
-        launch_start_date=settings.launch_start_date,
-        launch_end_date=settings.launch_end_date,
-        display_timezone=settings.display_timezone,
-        news_date_range=date_range,
-        **({"launch_video_items": launch_video_items} if launch_video_items is not None else {}),
-    )
-    news_list = _filter_news(rss_news, date_range)
-    logger.info("基础解析文章数量：%s", len(news_list))
-    parsed_articles = _parse_articles(news_list, token)
-    if web_feeds:
-        token.check()
-        try:
-            web_articles = SpaceComWebProvider().fetch(
-                limit=settings.rss_limit, cancel_check=token.check, date_range=date_range,
-            )
-        except SpaceComError as exc:
-            logger.warning("[Space.com] Provider failed, continuing other sources: %s", exc)
-            web_articles = []
-        token.check()
-        parsed_articles.extend(
-            article for article in web_articles
-            if _filter_news([article.news], date_range)
+    launch_video_items = [] if settings.export_premiere or collect_only or defer_exports else None
+    if prepared is None:
+        if progress:progress('正在获取新闻来源')
+        rss_news, launch_articles = get_news(
+            [feed for feed in selected_feeds if feed not in web_feeds and feed not in api_feeds],
+            settings.rss_limit,
+            settings.launch_range,
+            token,
+            launch_start_date=settings.launch_start_date,
+            launch_end_date=settings.launch_end_date,
+            display_timezone=settings.display_timezone,
+            news_date_range=date_range,
+            **({"launch_video_items": launch_video_items} if launch_video_items is not None else {}),
         )
-    if api_feeds:
-        token.check()
-        try:
-            api_articles = SpaceflightNewsProvider().fetch(
-                limit=settings.rss_limit, cancel_check=token.check, date_range=date_range,
+        news_list = _filter_news(rss_news, date_range, settings.display_timezone)
+        logger.info("基础解析文章数量：%s", len(news_list))
+        parsed_articles = _parse_articles(news_list, token)
+        if web_feeds:
+            token.check()
+            try:
+                web_articles = SpaceComWebProvider().fetch(
+                    limit=settings.rss_limit, cancel_check=token.check, date_range=date_range,
+                    display_timezone=settings.display_timezone,
+                )
+            except SpaceComError as exc:
+                logger.warning("[Space.com] Provider failed, continuing other sources: %s", exc)
+                web_articles = []
+            token.check()
+            parsed_articles.extend(
+                article for article in web_articles
+                if _filter_news([article.news], date_range, settings.display_timezone)
             )
-        except SpaceflightNewsError as exc:
-            logger.warning("[SNAPI] Provider failed, continuing other sources: %s", exc)
-            api_articles = []
-        token.check()
-        parsed_articles.extend(api_articles)
-    if settings.news_dedup_enabled:
-        parsed_articles = _deduplicate_articles(parsed_articles, token)
-    logger.info("基础解析完成：%s 篇", len(parsed_articles))
+        if api_feeds:
+            token.check()
+            try:
+                api_articles = SpaceflightNewsProvider().fetch(
+                    limit=settings.rss_limit, cancel_check=token.check, date_range=date_range,
+                    display_timezone=settings.display_timezone,
+                )
+            except SpaceflightNewsError as exc:
+                logger.warning("[SNAPI] Provider failed, continuing other sources: %s", exc)
+                api_articles = []
+            token.check()
+            parsed_articles.extend(api_articles)
+        if settings.news_dedup_enabled:
+            parsed_articles = _deduplicate_articles(parsed_articles, token)
+        logger.info("基础解析完成：%s 篇", len(parsed_articles))
+    else:
+        parsed_articles = prepared['articles']
+        launch_articles = prepared.get('launch_articles', [])
+        launch_video_items = prepared.get('launch_video_items', [])
+    if collect_only:
+        if result_callback:
+            result_callback(dict(articles=parsed_articles, launch_articles=launch_articles,
+                                 launch_video_items=launch_video_items or [], summaries={}, assessments={}, context=None,
+                                 source_scope=source_scope))
+        return parsed_articles
 
     preset = find_preset(settings.prompt_preset)
     assessments: dict[str, NewsAssessment] = {}
     ai_summaries: dict[str, AISummary] = {}
     api_calls = 0
 
+    if progress:progress(f'正在筛选 {len(parsed_articles)} 条新闻')
     selected_articles, api_calls = _screen_articles(
         parsed_articles,
         settings,
@@ -147,8 +169,22 @@ def generate_weekly(
         settings.news_filter_level,
     )
 
-    selected_articles, date_calls = verify_news_dates(selected_articles, settings, date_range, token)
+    if progress:progress('正在核对日期与相关报道')
+    assessed_before_dates={a.news.key for a in selected_articles}
+    verified, date_calls = verify_news_dates([a for a in selected_articles if not a.news.manual_id],
+                                             settings, date_range, token)
+    by_key={a.news.key:a for a in verified}
+    selected_articles=[a if a.news.manual_id else by_key[a.news.key] for a in selected_articles
+                       if a.news.manual_id or a.news.key in by_key]
     api_calls += date_calls
+
+    from services.news_editorial import cutoff_for, recommend, writing_article
+    cutoff=cutoff_for(date_range,settings.display_timezone)
+    launch_evidence=[*launch_articles, *((prepared or {}).get('editorial_launches',[]))]
+    rejected={a.news.key for a in parsed_articles if a.news.key in assessed_before_dates and a.news.key not in by_key and not a.news.manual_id}
+    selected_articles,events=recommend(selected_articles,[by_key.get(a.news.key,a) for a in parsed_articles if a.news.key not in rejected],
+                                       launch_evidence,cutoff,protected=(prepared or {}).get('editorial_protected',[]))
+    events.update((prepared or {}).get('editorial_merges',{}))
 
     if export_sqlite:
         for article in selected_articles:
@@ -156,8 +192,10 @@ def generate_weekly(
             save_status = "SAVE" if save_article(article) else "SKIP"
             logger.info("保存 SQLite %s", save_status)
 
+    materials={a.news.key:writing_article(a,events.get(a.news.key,{})) for a in selected_articles}
+    if progress:progress(f'正在制作 {len(selected_articles)} 条稿件的标题和摘要')
     api_calls = _generate_selected_content(
-        selected_articles,
+        [materials[a.news.key] for a in selected_articles if events.get(a.news.key,{}).get('phase')!='pending'],
         settings,
         prompt_value(settings.summary_prompt, preset, "summary"),
         ai_summaries,
@@ -165,7 +203,7 @@ def generate_weekly(
         token,
     )
     localized_titles, api_calls = _localize_selected_titles(
-        selected_articles,
+        list(materials.values()),
         settings,
         api_calls,
         token,
@@ -179,19 +217,83 @@ def generate_weekly(
     )
 
     context = _export_context(settings, localized_titles)
-    _export_reports(
-        selected_articles,
-        ai_summaries,
-        assessments,
-        context,
-        launch_articles,
-        settings,
-        markdown_enabled,
-        word_enabled,
-        token,
-        launch_video_items=launch_video_items,
-    )
+    for article in selected_articles:
+        if materials[article.news.key].news.title!=article.news.title:
+            context.localized_titles.setdefault(article.news.key,materials[article.news.key].news.title)
+    if defer_exports:
+        translator = _launch_term_translator(settings, token)
+        if settings.language == 'zh_CN' and settings.aerospace_translation_enabled:
+            launch_articles, launch_video_items = _prepare_launch_research(
+                launch_articles, launch_video_items, settings, token, translator)
+        if launch_video_items:
+            launch_video_items = _localize_launch_video_items(launch_video_items, translator, token)
+        if result_callback:
+            proposals, failures, narration_states = {}, {}, {}
+            if narration_skip is not None:
+                if progress:progress('正在生成口播稿并检查资料缺口')
+                from services.news_voice import propose_missing
+                from models.news import news_id
+                proposals, failures, narration_states = propose_missing(selected_articles, settings, token, narration_skip,
+                                                                        events=events,cutoff=cutoff)
+                for article in prepared['articles'] if prepared is not None else parsed_articles:
+                    narration_states.setdefault(news_id(article.news.key),'skipped')
+            result_callback(dict(articles=selected_articles, launch_articles=launch_articles,
+                                 launch_video_items=launch_video_items or [], summaries=ai_summaries,
+                                 assessments=assessments, context=context,source_scope=source_scope,news_events=events,
+                                 narration_proposals=proposals,narration_failures=failures,narration_states=narration_states))
+    else:
+        _export_reports(
+            selected_articles,
+            ai_summaries,
+            assessments,
+            context,
+            launch_articles,
+            settings,
+            markdown_enabled,
+            word_enabled,
+            token,
+            launch_video_items=launch_video_items,
+        )
+
     return selected_articles
+
+
+def prepared_scope(settings):
+    from feeds.launches import _query_params
+    news=_date_range(settings)
+    launches=None
+    if settings.launch_range!='disabled':
+        params=_query_params(100,settings.launch_range,start_date=settings.launch_start_date,
+                             end_date=settings.launch_end_date,display_timezone=settings.display_timezone)
+        launches={k:params[k] for k in ('net__gte','net__lt','net__lte') if k in params}
+    return dict(news=list(news) if news else None,launches=launches,timezone=settings.display_timezone,
+                launch_range=settings.launch_range)
+
+
+def prepared_scope_matches(scope, settings):
+    """Compare date selections without treating elapsed seconds as a user edit."""
+    if not scope:
+        return True
+    expected = prepared_scope(settings)
+    if any(scope.get(key) != expected[key] for key in ('news', 'timezone')):
+        return False
+    if scope.get('launch_range', settings.launch_range) != settings.launch_range:
+        return False
+    stored, current = scope.get('launches'), expected['launches']
+    if not stored or not current or settings.launch_range == 'custom':
+        return stored == current
+    if 'launch_range' in scope and set(stored) != set(current):
+        return False
+    from utils.time import _timezone
+    tz = _timezone(settings.display_timezone)
+    # Old drafts omitted the rolling upper bound and stored net__lt=None.
+    for key in ('net__gte', 'net__lt', 'net__lte'):
+        if key != 'net__gte' and stored.get(key) is None and (key not in current or 'launch_range' not in scope):
+            continue
+        first, last = parse_datetime(stored.get(key)), parse_datetime(current.get(key))
+        if first is None or last is None or first.astimezone(tz).date() != last.astimezone(tz).date():
+            return False
+    return True
 
 
 def get_news(
@@ -211,7 +313,7 @@ def get_news(
     logger.info("抓取 RSS")
     token = cancel_token or CancellationToken()
     token.check()
-    rss_news = _fetch_news(feeds, rss_limit, token, news_date_range)
+    rss_news = _fetch_news(feeds, rss_limit, token, news_date_range, display_timezone)
     token.check()
     launch_articles = _fetch_launch_articles(launch_range, token, launch_start_date, launch_end_date, display_timezone,
         **({"video_items": launch_video_items} if launch_video_items is not None else {}))
@@ -224,6 +326,7 @@ def _fetch_news(
     rss_limit: int,
     cancel_token: CancellationToken,
     date_range: tuple[str, str] | None = None,
+    display_timezone: str = 'UTC',
 ) -> list[News]:
     import feedparser
 
@@ -242,7 +345,7 @@ def _fetch_news(
                 continue
 
             news = _news_from_feed_item(feed, item, url)
-            if not _filter_news([news], date_range):
+            if not _filter_news([news], date_range, display_timezone):
                 continue
             news_list.append(news)
             retained += 1
@@ -280,6 +383,7 @@ def _fetch_launch_articles(
 
 def _news_from_feed_item(feed: FeedSource, item, url: str) -> News:
     from bs4 import BeautifulSoup
+    from services.news_images import feed_candidates
 
     summary = BeautifulSoup(
         str(getattr(item, "summary", "")),
@@ -291,28 +395,33 @@ def _news_from_feed_item(feed: FeedSource, item, url: str) -> News:
         published=str(getattr(item, "published", "")),
         summary=summary,
         url=url,
+        images=feed_candidates(item,url),
     )
 
 
 def _filter_news(
     news_list: list[News],
     date_range: tuple[str, str] | None,
+    display_timezone: str = 'UTC',
 ) -> list[News]:
     if date_range is None:
         return news_list
 
-    start_date, end_date = date_range
+    start_date,end_date=map(date.fromisoformat,date_range)
+    zone=_timezone(display_timezone)
     return [
         news
         for news in news_list
         if (
-            (published_date := _published_date(news.published)) is not None
-            and start_date <= published_date.isoformat() <= end_date
+            (published_date := _published_date(news.published,zone)) is not None
+            and start_date <= published_date <= end_date
         )
     ]
 
 
 def _deduplicate_articles(articles: list[Article], cancel_token: CancellationToken) -> list[Article]:
+    from services.news_editorial import event_key
+
     retained, by_url, by_title = [], {}, {}
     for article in articles:
         cancel_token.check()
@@ -324,9 +433,12 @@ def _deduplicate_articles(articles: list[Article], cancel_token: CancellationTok
         title_key = (title, published.astimezone(timezone.utc).date()) if title and published else None
         previous = by_url.get(url) if url else None
         title_match = by_title.get(title_key)
-        if previous is None and title_match is not None and title_match.news.source != news.source:
+        if previous is None and title_match is not None and title_match.news.source != news.source and not (
+                event_key(article) or event_key(title_match)):
             previous = title_match
         if previous is not None:
+            from services.news_images import candidates
+            previous.news.images=candidates(previous.news.images+news.images,previous.news.url)
             if url:
                 by_url[url] = previous
             logger.info("重复新闻跳过：%s %s；保留 %s %s", news.source, news.url, previous.news.source, previous.news.url)
@@ -376,6 +488,7 @@ def _parse_articles(
 def _parse_article(
     news: News,
     cancel_token: CancellationToken,
+    *, cutoff=None,
 ) -> Article | None:
     from parsers.registry import get_parser
 
@@ -385,12 +498,25 @@ def _parse_article(
     try:
         html = download(news.url)
         cancel_token.check()
+        if cutoff is not None:
+            from bs4 import BeautifulSoup
+            soup=BeautifulSoup(html,'html.parser')
+            for node in soup.select('meta[property="article:modified_time"], meta[property="article:published_time"], meta[itemprop="dateModified"], time[itemprop="dateModified"]'):
+                stamp=parse_datetime(node.get('content') or node.get('datetime') or node.get_text(strip=True))
+                if stamp and stamp>cutoff:return None
+            for node in soup.select('script[type="application/ld+json"]'):
+                for value in re.findall(r'"(?:dateModified|datePublished)"\s*:\s*"([^"]+)"',node.string or node.get_text()):
+                    if (stamp:=parse_datetime(value)) and stamp>cutoff:return None
     except TaskCancelledError:
         raise
     except Exception as exc:
         logger.warning("HTML 获取失败 %s %s，使用 RSS Summary 回退", news.url, exc)
         return _rss_summary_article(news)
 
+    if not news.images:
+        from services.news_images import page_candidates
+        try:news.images=page_candidates(html,news.url)
+        except (ValueError,TypeError):logger.warning('原文配图提取失败，继续解析新闻：%s',news.url)
     try:
         article = parser(news, html)
         cancel_token.check()
@@ -425,6 +551,9 @@ def _screen_articles(
     for index, article in enumerate(articles, start=1):
         cancel_token.check()
         logger.info("AI 重要程度筛选：%s / %s", index, len(articles))
+        if article.news.manual_id:
+            selected.append(article)
+            continue
 
         if not _ai_configured(settings):
             assessment = _fallback_assessment(settings.language)
@@ -449,7 +578,7 @@ def _screen_articles(
                 )
                 assessment = _fallback_assessment(settings.language)
 
-        assessments[article.news.url] = assessment
+        assessments[article.news.key] = assessment
         logger.info(
             "筛选结果：%s；%s",
             assessment.importance,
@@ -474,6 +603,8 @@ def _generate_selected_content(
         logger.warning("AI 配置不完整，跳过入选新闻摘要生成")
         return api_calls
 
+    from translator.dictionary import load_dictionary, dictionary_replace
+    glossary = load_dictionary() if settings.language == 'zh_CN' else {}
     for index, article in enumerate(articles, start=1):
         cancel_token.check()
 
@@ -481,12 +612,16 @@ def _generate_selected_content(
         api_calls += 1
 
         try:
-            summaries[article.news.url] = generate_content(
+            summary = generate_content(
                 article,
                 settings,
                 custom_prompt=custom_prompt,
                 cancel_token=cancel_token,
             )
+            if glossary:
+                summary = replace(summary, summary=dictionary_replace(summary.summary,glossary)[0],
+                                  keywords=[dictionary_replace(word,glossary)[0] for word in summary.keywords])
+            summaries[article.news.key] = summary
         except TaskCancelledError:
             raise
         except Exception as exc:
@@ -507,8 +642,10 @@ def _localize_selected_titles(
     cancel_token: CancellationToken,
     summaries: dict[str, AISummary] | None = None,
 ) -> tuple[dict[str, str], int]:
+    from translator.dictionary import load_dictionary, dictionary_replace
+    glossary = load_dictionary() if settings.language == 'zh_CN' else {}
     localized = {
-        article.news.url: clean_ai_text(article.news.title)
+        article.news.key: dictionary_replace(clean_ai_text(article.news.title),glossary)[0]
         for article in articles
     }
 
@@ -522,13 +659,13 @@ def _localize_selected_titles(
         cancel_token.check()
         batch = targets[start:start + 10]
         ids = {f"item_{index:03d}": article.news.title for index, article in enumerate(batch)}
-        urls = {f"item_{index:03d}": article.news.url for index, article in enumerate(batch)}
+        urls = {f"item_{index:03d}": article.news.key for index, article in enumerate(batch)}
         api_calls += 1
 
         try:
             contexts = {}
             for index, article in enumerate(batch):
-                summary = (summaries or {}).get(article.news.url)
+                summary = (summaries or {}).get(article.news.key)
                 contexts[f"item_{index:03d}"] = dict(
                     body=article.body[:4000],
                     summary=summary.summary if summary else article.news.summary,
@@ -548,7 +685,7 @@ def _localize_selected_titles(
             continue
 
         for item_id, title in translated.items():
-            localized[urls[item_id]] = title
+            localized[urls[item_id]] = dictionary_replace(title,glossary)[0]
 
     return localized, api_calls
 
@@ -628,6 +765,12 @@ def _export_reports(
 ) -> None:
     cancel_token.check()
 
+    launch_translator = (_launch_term_translator(settings, cancel_token) if word_enabled or markdown_enabled or
+                         settings.export_premiere and launch_video_items else None)
+    if settings.language == 'zh_CN' and settings.aerospace_translation_enabled and (markdown_enabled or word_enabled or settings.export_premiere):
+        launch_articles, launch_video_items = _prepare_launch_research(
+            launch_articles, launch_video_items, settings, cancel_token, launch_translator)
+
     if markdown_enabled:
         export_markdown(
             articles,
@@ -641,8 +784,6 @@ def _export_reports(
         )
         logger.info("导出 Markdown")
 
-    launch_translator = (_launch_term_translator(settings, cancel_token) if word_enabled or
-                         settings.export_premiere and launch_video_items else None)
     if word_enabled:
         cancel_token.check()
         export_word(
@@ -653,7 +794,7 @@ def _export_reports(
             launches=launch_articles,
             launch_range=settings.launch_range,
             launch_timezone=settings.display_timezone,
-            launch_term_translator=launch_translator,
+            launch_term_translator=None,
             cancel_check=cancel_token.check,
         )
         logger.info("导出 Word")
@@ -672,17 +813,38 @@ def _export_reports(
 
 def _localize_launch_video_items(items, translator, cancel_token):
     cancel_token.check()
-    if translator is None:
-        return items
     localized = []
     for item in items:
         cancel_token.check()
         record = dict(item, launch=dict(item['launch']))
+        context = record.get('launch_context')
+        if context and getattr(getattr(translator, 'settings', None), 'language', 'zh_CN') == 'zh_CN':
+            from services.roundup_style import payload_display
+            values = confirmed_values(context.get('research', {}), context)
+            names = display_names(context)
+            record['summary'] = names['name']
+            record['title'] = names['title']
+            record['display_record']=names
+            record['launch'].update(site=names['location'],orbit=names['orbit'],payload=names['payload'])
+            if values.get('summary'):
+                record['launch']['description_zh'] = values['summary']
+        if translator is None:
+            record['summary'] = mission_display_name(record['summary'])
+            localized.append(record)
+            continue
         for target, key, term_type in [(record, 'title', 'rocket'), (record, 'summary', 'mission'),
-                (record['launch'], 'orbit', 'orbit'), (record['launch'], 'payload', 'mission'),
+                (record['launch'], 'orbit', 'orbit'),
                 (record['launch'], 'site', 'location')]:
             cancel_token.check()
+            if context and key == 'summary':
+                continue
+            if getattr(getattr(translator, 'settings', None), 'language', 'zh_CN') == 'en_US':
+                continue
             original = target[key]
+            if context:
+                from translator.dictionary import dictionary_replace
+                target[key] = dictionary_replace(original)[0]
+                continue
             if not re.search(r'[A-Za-z]', original) or re.search(r'[\u3400-\u9fff]', original):
                 continue
             result = translator.translate_term_result(original, term_type, allow_ai=True)
@@ -690,18 +852,58 @@ def _localize_launch_video_items(items, translator, cancel_token):
             target[key] = result.translation if result.success and result.translation else original
             if not result.success:
                 logger.warning('发射视频翻译回退：%s %s；%s', item['id'], key, result.error_message)
+        record['summary'] = mission_display_name(record['summary'])
         localized.append(record)
     return localized
+
+
+def _prepare_launch_research(articles, items, settings, token, translator):
+    """One content-stage lookup shared by Word, Markdown and offline snapshots."""
+    service = LaunchResearchService(settings, token)
+    contexts = {}
+    for context in [a.launch_data for a in articles] + [i.get('launch_context') for i in items or []]:
+        token.check()
+        if not context or not context.get('ll2_id') or context['ll2_id'] in contexts:
+            continue
+        context = deepcopy(context)
+        from services.launch_research import prepare_launch_translation
+        prepare_launch_translation(context,settings,token)
+        try:
+            context['research'] = service.review(context)
+        except TaskCancelledError:
+            raise
+        except (OSError, ValueError) as error:
+            logger.warning('发射资料缓存不可用 %s：%s', context['ll2_id'], error)
+        if not confirmed_values(context.get('research', {}), context):
+            logger.warning('发射任务待核对 %s %s：%s', context['ll2_id'], context['english_name'],
+                           context.get('research', {}).get('reason', '无可用证据'))
+        contexts[context['ll2_id']] = context
+    prepared = []
+    for article in articles:
+        token.check()
+        context = contexts.get((article.launch_data or {}).get('ll2_id'))
+        if context:
+            from exporters.launches import launch_fields
+            display = {}
+            fields = launch_fields(article)
+            if translator is not None:
+                from translator.dictionary import dictionary_replace
+                for key, kind in [('rocket', 'rocket'), ('provider', 'organization'), ('pad', 'location'), ('orbit', 'orbit')]:
+                    token.check()
+                    display[key] = dictionary_replace(fields[key])[0]
+            context = dict(context, display=display)
+            article = replace(article, launch_data=context)
+        prepared.append(article)
+    videos = None if items is None else [dict(i, launch_context=contexts.get(
+        i.get('launch_context', {}).get('ll2_id'), i.get('launch_context', {}))) for i in items]
+    return prepared, videos
 
 
 def _launch_term_translator(
     settings: AppSettings,
     cancel_token: CancellationToken,
 ):
-    if (
-        not settings.aerospace_translation_enabled
-        or settings.language != "zh_CN"
-    ):
+    if not settings.aerospace_translation_enabled:
         return None
 
     return Translator(
@@ -758,6 +960,6 @@ def _date_range(settings: AppSettings) -> tuple[str, str] | None:
     return None
 
 
-def _published_date(published: str) -> date | None:
+def _published_date(published: str, zone=timezone.utc) -> date | None:
     parsed = parse_datetime(published)
-    return parsed.astimezone(timezone.utc).date() if parsed is not None else None
+    return parsed.astimezone(zone).date() if parsed is not None else None

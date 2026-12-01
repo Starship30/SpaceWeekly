@@ -12,6 +12,7 @@ import shutil
 import subprocess
 from pathlib import Path
 from functools import lru_cache
+from threading import local
 from io import BytesIO
 from uuid import uuid4
 
@@ -20,6 +21,8 @@ from services.cancellation import TaskCancelledError, no_cancel
 from resources import bundled_resource_path
 from utils.output_files import reserved_output
 from utils.time import parse_datetime
+from utils.launch_status import recovery_states
+from utils.text import mission_display_name
 
 W, H, FPS = 1920, 1080, 30
 WHITE, BLUE = (230, 230, 230, 255), (40, 19, 153, 255)
@@ -31,8 +34,17 @@ def _font_bytes(path):
     return path.read_bytes()
 
 
+_fonts = local()
+
+
 def _load_font(path, size):
-    path = Path(path)
+    if not hasattr(_fonts, 'load'):
+        # FreeType faces are reused only on the thread drawing them.
+        _fonts.load = lru_cache(maxsize=32)(_new_font)
+    return _fonts.load(Path(path), size)
+
+
+def _new_font(path, size):
     try:
         # FreeType must not retain one Windows file handle per font instance.
         return ImageFont.truetype(BytesIO(_font_bytes(path)), size)
@@ -73,6 +85,7 @@ def load_snapshot(path: Path) -> dict:
 
 
 def validate_snapshot(data: dict) -> dict:
+    from models.news import is_manual_id, is_news_url
     if not isinstance(data, dict) or data.get('protocol_version') != '1.0':
         raise ValueError('仅支持 SpaceWeekly protocol_version 1.0')
     for key in ('job_id', 'report_title', 'language'):
@@ -102,10 +115,11 @@ def validate_snapshot(data: dict) -> dict:
         for key in ('id', 'title', 'summary', 'source', 'published', 'url'):
             if not isinstance(item.get(key), str):
                 raise ValueError(f'第 {index} 条缺少字符串 {key}')
-        for key in ('id', 'title', 'source', 'url'):
+        for key in ('id', 'title', 'source'):
             if not item[key].strip():
                 raise ValueError(f'第 {index} 条 {key} 为空')
-        if not re.fullmatch(r'https?://[^\s/]+(?:/[^\s]*)?', item['url'], re.IGNORECASE):
+        if not is_news_url(item['url']) and not (item.get('video_type','news')=='news' and
+                                                is_manual_id(item['id']) and item['url']==''):
             raise ValueError(f'第 {index} 条 URL 无效')
         if item['id'] in ids:
             raise ValueError(f'重复新闻 ID：{item["id"]}')
@@ -113,7 +127,12 @@ def validate_snapshot(data: dict) -> dict:
         if not isinstance(item.get('categories'), list) or any(
                 not isinstance(x, str) or not x.strip() for x in item['categories']):
             raise ValueError(f'第 {index} 条 categories 必须是字符串列表')
-    return data
+    order=data.get('input_order')
+    if order is not None and (not isinstance(order,list) or any(not isinstance(i,str) for i in order)
+                              or len(order)!=len(set(order)) or not set(order)<=ids):
+        raise ValueError('素材载入顺序无效')
+    return dict(data, items=[dict(item, summary=mission_display_name(item['summary']))
+                            if item.get('video_type') == 'launch' else item for item in data['items']])
 
 
 def card_ordinals(items, selected_ids=None):
@@ -129,9 +148,12 @@ def card_ordinals(items, selected_ids=None):
     return ordinals
 
 
-def sort_items(items, sort_order='asc'):
+def sort_items(items, sort_order='asc', *, input_order=None):
+    if sort_order=='input':
+        order={identifier:index for index,identifier in enumerate(input_order or [])}
+        return sorted(items,key=lambda item:order.get(item['id'],len(order)))
     if sort_order not in ('asc', 'desc'):
-        raise ValueError('排序须为 asc 或 desc')
+        raise ValueError('排序须为 input、asc 或 desc')
 
     def key(item):
         published = parse_datetime(item['published'])
@@ -187,6 +209,25 @@ def fit_text(text: str, width: int, height: int, maximum: int, minimum: int,
     raise ValueError(f'文本超出区域：最低字号 {minimum} 仍放不下；请缩短快照中的文本，不会自动截断')
 
 
+def fit_payload_text(text: str, width: int, height: int, maximum: int, minimum: int,
+                     font_path: Path = FONT) -> tuple[Image.Image, int, list[str]]:
+    """Keep the full description in the snapshot, eliding only its rendered text."""
+    text = ' '.join(text.split())
+    try:
+        return fit_text(text, width, height, maximum, minimum, font_path)
+    except ValueError:
+        low, high = 0, len(text)
+        while low < high:
+            middle = (low + high + 1) // 2
+            try:
+                fit_text(text[:middle].rstrip() + '…', width, height, maximum, minimum, font_path)
+            except ValueError:
+                high = middle - 1
+            else:
+                low = middle
+        return fit_text(text[:low].rstrip() + '…', width, height, maximum, minimum, font_path)
+
+
 def make_card(item: dict, ordinal: int, language: str = 'zh_CN') -> dict:
     if item.get('video_type') == 'launch':
         return make_launch_card(item, ordinal, language)
@@ -240,32 +281,43 @@ def reveal_text(image, x, y, direction, boundary, progress):
     return image.crop((0, top, image.width, image.height)), x, max(y, boundary)
 
 
-def scroll_offset(card, t):
+def scroll_offset(card, t, timing=None):
+    if timing and 'summary_scroll_start' in timing:
+        start,end=timing['summary_scroll_start'],timing['summary_scroll_end']
+        progress=max(0,min(1,(t-start)/max(.001,end-start)))
+        return card['scroll_distance']*progress
     return min(card['scroll_distance'], max(0, (t-4.5)*SCROLL_SPEED))
 
 
-def render_frame(card: dict, t: float, seconds: float) -> Image.Image:
+def render_frame(card: dict, t: float, seconds: float, *, timing=None) -> Image.Image:
     if card.get('video_type') == 'launch':
         return render_launch_frame(card, t, seconds)
     canvas = Image.new('RGBA', (W, H))
     draw = ImageDraw.Draw(canvas)
-    offset = round(-W*(1-smooth(t, 0, .53))+W*smooth(t, seconds-.8, .67))
+    out = timing['strip_out'] if timing else None
+    # All text/lines retract before the plate moves, so nothing is left outside it.
+    background_out = timing.get('background_out',out+.55) if timing else seconds-.8
+    offset = round(-W*(1-smooth(t, 0, .53))+W*smooth(t, background_out, timing.get('background_out_duration',.67) if timing else .67))
     draw.rectangle((48+offset, 812, 1872+offset, 1032), fill=BLUE)
-    line = smooth(t, .5, .55)*(1-smooth(t, seconds-1.3, .35))
+    line = smooth(t, .5, .55)*(1-smooth(t, out if timing else seconds-1.3, .35))
     if line > 0:
         draw.rounded_rectangle((72, 932, 72+148*line, 939), 3, fill=WHITE)
-    line = smooth(t, 1.3, .35)*(1-smooth(t, seconds-2.1, .3))
+    line = smooth(t, 1.3, .35)*(1-smooth(t, out if timing else seconds-2.1, .3))
     if line > 0:
         draw.rounded_rectangle((TEXT_LEFT, 934, TEXT_LEFT+(TEXT_RIGHT-TEXT_LEFT)*line, 941), 3, fill=WHITE)
-    line = smooth(t, .6, .35)*(1-smooth(t, seconds-1.1, .35))
+    line = smooth(t, .6, .35)*(1-smooth(t, out if timing else seconds-1.1, .35))
     if line > 0:
         draw.rounded_rectangle((232, 844, 238, 844+164*line), 3, fill=WHITE)
     for index, (image, x, y, direction, boundary, start, duration, end_offset) in enumerate(card['layers']):
-        progress = smooth(t, start, duration)*(1-smooth(t, seconds-end_offset, duration))
+        if timing and index == 3:
+            progress = smooth(t, timing['summary_in'], max(.001, timing['summary_in_duration']))*(1-smooth(t, timing['summary_out'], max(.001, timing['summary_out_duration'])))
+        else:
+            exit_start = out if timing else seconds-end_offset
+            progress = smooth(t, start, duration)*(1-smooth(t, exit_start, duration))
         if progress > 0:
             visible, px, py = reveal_text(image, x, y, direction, boundary, progress)
             if index == 3:
-                px -= round(scroll_offset(card, t))
+                px -= round(scroll_offset(card, t, timing))
                 left = max(0, TEXT_LEFT-px)
                 right = min(visible.width, TEXT_RIGHT-px)
                 visible = visible.crop((left, 0, max(left, right), visible.height))
@@ -300,23 +352,15 @@ def launch_badge_labels(fields, language='zh_CN'):
         if status in aliases:
             label, state = en if english else zh, result
             break
-    results = []
-    aliases = {'成功': 'success', '回收成功': 'success', 'successful': 'success',
-               '失败': 'failure', '回收失败': 'failure', 'failed': 'failure',
-               '部分失败': 'partial', '回收部分失败': 'partial', 'partial failure': 'partial',
-               '结果待确认': 'pending', '回收待确认': 'pending', 'awaiting result': 'pending',
-               '不尝试回收': 'none', '不回收': 'none', 'no landing attempt': 'none'}
-    # These are the saved per-stage display fields; exact labels avoid matching names/locations.
-    for part in re.split(r'[;；\n]+', fields.get('recovery', '')):
-        text = re.split(r'[(（]', part.rsplit(':', 1)[-1].rsplit('：', 1)[-1], maxsplit=1)[0]
-        results.append(aliases.get(text.strip().casefold(), 'unknown'))
-    states = set(results)
+    states = set(recovery_states(fields.get('recovery', '')))
+    if not states or set(states) <= {'unknown','pending'}:
+        return [(label, state)]
     if 'partial' in states or {'failure', 'success'} <= states:
         recovery = 'partial'
     elif 'failure' in states:
         recovery = 'failure'
     elif 'unknown' in states or 'pending' in states:
-        recovery = 'unknown' if states == {'unknown'} else 'pending'
+        recovery = 'pending'
     elif 'success' in states:
         recovery = 'success'
     else:
@@ -345,7 +389,7 @@ def make_status_badges(fields, language='zh_CN'):
         box = font.getbbox(text)
         draw.text((116, (124-(box[3]-box[1]))/2-box[1]), text, font=font, fill=(245, 247, 250, 255))
         badges.append(image.resize((width, 62), Image.Resampling.LANCZOS))
-    panel = Image.new('RGBA', (sum(b.width for b in badges)+24, 62))
+    panel = Image.new('RGBA', (sum(b.width for b in badges)+24*(len(badges)-1), 62))
     x = 0
     for badge in badges:
         panel.alpha_composite(badge, (x, 0))
@@ -357,8 +401,8 @@ def make_status_badges(fields, language='zh_CN'):
 def make_launch_card(item, ordinal, language='zh_CN'):
     background_alpha = launch_background_alpha(item)
     layers = []
-    def layer(text, x, y, width, height, maximum, minimum, direction, boundary, start, duration, end, font=FONT):
-        image, size, lines = fit_text(text or '待确认', width, height, maximum, minimum, font)
+    def layer(text, x, y, width, height, maximum, minimum, direction, boundary, start, duration, end, font=FONT, fit=fit_text):
+        image, size, lines = fit(text or '待确认', width, height, maximum, minimum, font)
         layers.append((image, x, y, direction, boundary, start, duration, end))
         return size, lines
     layer(f'{ordinal:02d}', 46, 38, 148, 52, 82, 62, 'up', 97, .70, .35, 1.55, NUMBER_FONT)
@@ -373,7 +417,7 @@ def make_launch_card(item, ordinal, language='zh_CN'):
         width = math.floor(456+170*(y+54)/H-18-72)
         layer(label, 72, y, width, 44, 34, 34, 'right', 60, 2.1, .6, 2.85)
         text = launch_time_text(item['launch'][key]) if key == 'time' else item['launch'][key]
-        layer(text, 72, y+54, width, 80, 38, 24, 'right', 60, 2.85, 1, 3.75)
+        layer(text, 72, y+54, width, 80, 38, 24, 'right', 60, 2.85, 1, 3.75, fit=fit_payload_text if key == 'payload' else fit_text)
     return dict(video_type='launch', background_alpha=background_alpha,
                 **make_status_badges(item['launch'], language),
                 layers=layers, title_font_size=title_size, title_lines=title_lines,
@@ -421,7 +465,7 @@ def render_launch_frame(card, t, seconds):
 
 
 def verify_video(path: Path, frames: int, seconds: float, ffmpeg: str, ffprobe: str,
-                 encoding='png', alpha_samples=((1200, 500, 0), (120, 970, 255))):
+                 encoding='png', alpha_samples=((1200, 500, 0), (120, 970, 255)),sample_time=4):
     info = json.loads(subprocess.check_output([ffprobe, '-v', 'error', '-select_streams', 'v:0',
         *(['-show_frames'] if encoding == 'png' else []),
         '-show_entries', 'stream=codec_name,width,height,pix_fmt,nb_frames:format=duration:frame=key_frame',
@@ -436,7 +480,7 @@ def verify_video(path: Path, frames: int, seconds: float, ffmpeg: str, ffprobe: 
                                    any(frame.get('key_frame') != 1 for frame in info['frames'])):
         raise RuntimeError('PNG MOV 必须全部为独立关键帧，拒绝 Delta 帧')
     for x, y, expected in alpha_samples:
-        alpha = subprocess.check_output([ffmpeg, '-v', 'error', '-ss', '4', '-i', str(path),
+        alpha = subprocess.check_output([ffmpeg, '-v', 'error', '-ss', str(sample_time), '-i', str(path),
             '-frames:v', '1', '-vf', f'alphaextract,crop=2:2:{x}:{y}', '-pix_fmt', 'gray',
             '-f', 'rawvideo', 'pipe:1'], creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         if alpha != bytes([expected])*4:
@@ -444,13 +488,27 @@ def verify_video(path: Path, frames: int, seconds: float, ffmpeg: str, ffprobe: 
 
 
 def encode_card(card, directory, frames, ffmpeg, ffprobe, cancel_check=no_cancel, on_frame=None,
-                encoding='png'):
-    if encoding not in ('png', 'prores'):
-        raise ValueError('未知透明视频编码')
+                encoding='png',frame_provider=None,audio=None,subtitles=None,transparent_audio=False,fps=FPS):
+    if encoding not in ('png', 'prores','h264'):
+        raise ValueError('未知视频编码')
     codec_args = (['-c:v', 'png', '-pix_fmt', 'rgba', '-pred', 'mixed', '-compression_level', '6'] if encoding == 'png' else
                   ['-c:v', 'prores_ks', '-profile:v', '4', '-pix_fmt', 'yuva444p10le', '-alpha_bits', '16'])
-    seconds = frames/FPS
+    seconds = frames/fps
     suffix = '.launch.mov' if card.get('video_type') == 'launch' else '.news.mov'
+    if audio is not None and not transparent_audio:
+        suffix = '.mp4'
+        codec_args = ['-c:v','libx264','-pix_fmt','yuv420p','-preset','fast','-crf','18',
+                      '-c:a','aac','-movflags','+faststart']
+    elif audio is not None:
+        codec_args+=['-c:a','pcm_s16le']
+    if encoding=='h264':
+        suffix='.mp4'
+        codec_args=H264_CLIP_ARGS
+    inputs = ['-an'] if audio is None else ['-i',str(audio),'-map','0:v:0','-map','1:a:0']
+    if subtitles is not None:
+        inputs[2:2]=['-i',str(subtitles)]
+        inputs+=['-map','2:s:0']
+        codec_args+=['-c:s','mov_text','-metadata:s:s:0','language=chi','-disposition:s:0','0']
     with reserved_output(directory, suffix) as (final, temporary):
         log_path = temporary.with_suffix('.log')
         try:
@@ -458,14 +516,18 @@ def encode_card(card, directory, frames, ffmpeg, ffprobe, cancel_check=no_cancel
                 process = None
                 try:
                     process = subprocess.Popen([ffmpeg, '-hide_banner', '-y', '-f', 'rawvideo',
-                        '-pixel_format', 'rgba', '-video_size', f'{W}x{H}', '-framerate', str(FPS),
-                        '-i', 'pipe:0', '-an', *codec_args, '-threads', '4', str(temporary)],
+                        '-pixel_format', 'rgba', '-video_size', f'{W}x{H}', '-framerate', str(fps),
+                        '-i', 'pipe:0', *inputs, *codec_args, '-threads', '4', str(temporary)],
                         stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=log,
                         creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+                    previous_image, frame_data = None, None
                     for i in range(frames):
                         cancel_check()
-                        process.stdin.write(render_frame(card, i/FPS, seconds).tobytes())
-                        if on_frame is not None and ((i+1) % FPS == 0 or i+1 == frames):
+                        image = frame_provider(i/fps) if frame_provider else render_frame(card, i/fps, seconds)
+                        if image is not previous_image:
+                            previous_image, frame_data = image, image.tobytes()
+                        process.stdin.write(frame_data)
+                        if on_frame is not None and ((i+1) % fps == 0 or i+1 == frames):
                             on_frame((i+1)/frames)
                     process.stdin.close()
                     while process.poll() is None:
@@ -477,8 +539,24 @@ def encode_card(card, directory, frames, ffmpeg, ffprobe, cancel_check=no_cancel
                     if process.returncode != 0:
                         raise RuntimeError('FFmpeg 编码失败')
                     cancel_check()
-                    samples = ((1200, 500, 0), (20, 500, card['background_alpha'])) if card.get('video_type') == 'launch' else ((1200, 500, 0), (120, 970, 255))
-                    verify_video(temporary, frames, seconds, ffmpeg, ffprobe, encoding, samples)
+                    if audio is not None:
+                        streams = json.loads(subprocess.check_output([ffprobe,'-v','error','-show_streams',
+                            '-of','json',str(temporary)],timeout=30,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0)))['streams']
+                        expected=(['png' if encoding=='png' else 'prores','pcm_s16le'] if transparent_audio else ['h264','aac'])+(['mov_text'] if subtitles is not None else [])
+                        if ([s['codec_name'] for s in streams]!=expected
+                                or int(streams[0].get('nb_frames',0))!=frames
+                                or abs(float(streams[1]['duration'])-seconds)>1/fps+.002):
+                            raise RuntimeError('成片音轨或帧数与时间表不一致')
+                        if transparent_audio and streams[0]['pix_fmt'] not in ('rgba','yuva444p12le','yuva444p10le'):
+                            raise RuntimeError('新闻条缺少透明通道')
+                    elif encoding=='h264':
+                        verify_h264_clip(temporary,frames,ffprobe,fps=fps)
+                    else:
+                        samples = ((1200, 500, 0), (20, 500, card['background_alpha'])) if card.get('video_type') == 'launch' else ((1200, 500, 0), (120, 970, 255))
+                        probe=min(4,max(0,seconds-1/fps)) if frame_provider else 4
+                        if frame_provider:
+                            expected=frame_provider(probe);samples=tuple((x,y,expected.getpixel((x,y))[3]) for x,y,_ in samples)
+                        verify_video(temporary, frames, seconds, ffmpeg, ffprobe, encoding, samples,probe)
                     cancel_check()
                 except BaseException as error:
                     if process is not None and process.poll() is None:
@@ -498,6 +576,18 @@ def encode_card(card, directory, frames, ffmpeg, ffprobe, cancel_check=no_cancel
         finally:
             log_path.unlink(missing_ok=True)
     return final
+
+
+H264_CLIP_ARGS=['-c:v','libx264','-pix_fmt','yuv420p','-preset','fast','-crf','18',
+                '-bf','0','-video_track_timescale','24000']
+
+
+def verify_h264_clip(path,frames,ffprobe,*,fps=FPS):
+    streams=json.loads(subprocess.check_output([ffprobe,'-v','error','-show_streams','-of','json',str(path)],
+        timeout=30,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0)))['streams']
+    if len(streams)!=1 or (streams[0]['codec_name'],streams[0]['width'],streams[0]['height'],
+                           int(streams[0].get('nb_frames',0)),streams[0]['r_frame_rate'])!=('h264',W,H,frames,f'{fps}/1'):
+        raise RuntimeError('分段视频格式或帧数与时间表不一致')
 
 
 def reading_seconds(item):
@@ -531,10 +621,10 @@ def manifest_video_path(directory: Path, name: str) -> Path:
 
 
 def generate(snapshot: Path | dict, output: Path, seconds=12., item_id=None, cancel_check=no_cancel,
-             selected_ids=None, on_progress=None, encoding='png', sort_order='asc'):
+             selected_ids=None, on_progress=None, encoding='png', sort_order='asc',intro=None):
     cancel_check()
     data = validate_snapshot(snapshot) if isinstance(snapshot, dict) else load_snapshot(snapshot)
-    data = dict(data, items=sort_items(data['items'], sort_order))
+    data = dict(data, items=sort_items(data['items'], sort_order,input_order=data.get('input_order')))
     if encoding not in ('png', 'prores'):
         raise ValueError('未知透明视频编码')
     if not math.isfinite(seconds) or not 6 <= seconds <= 600:
@@ -621,7 +711,8 @@ def generate(snapshot: Path | dict, output: Path, seconds=12., item_id=None, can
                              and path.is_file() and sha_file(path) == record['sha256'])
         records.append(record)
     payload = {'protocol_version': data['protocol_version'], 'job_id': data['job_id'],
-               'report_title': data['report_title'], 'order_policy': f'video_type_then_published_{sort_order}',
+               'audio_policy': 'silent_no_audio_stream',
+               'report_title': data['report_title'], 'order_policy': ('selected_articles_input_order' if sort_order=='input' else f'video_type_then_published_{sort_order}'),
                'numbering_policy': 'independent_news_and_launch',
                'selection_policy': 'checked_items_only',
                'fps': FPS, 'encoding': encoding, 'cards': records}
@@ -669,6 +760,9 @@ def generate(snapshot: Path | dict, output: Path, seconds=12., item_id=None, can
         completed += 1
         notify(item, 'done', file=str(path))
         print(f'PASS {path}', flush=True)
+    if intro:
+        from services.roundup_export import copy_prepared_intro
+        payload['intro_file']=copy_prepared_intro(intro,directory,cancel_check)
     if payload != manifest:
         save_manifest(manifest_path, payload, cancel_check)
     return manifest_path
@@ -681,7 +775,7 @@ def main():
     parser.add_argument('--seconds', type=float, default=12., help='每卡最低时长；摘要滚动时自动延长')
     parser.add_argument('--item-id', help='仅重生成此稳定 ID 的卡片；不使用列表位置作为身份')
     parser.add_argument('--encoding', choices=['png', 'prores'], default='png')
-    parser.add_argument('--order', choices=['asc', 'desc'], default='asc', help='各类按原始时间正序或倒序；默认正序')
+    parser.add_argument('--order', choices=['input','asc', 'desc'], default='asc', help='按稿件载入顺序，或各类按原始时间正序或倒序；默认正序')
     args = parser.parse_args()
     try:
         manifest = generate(args.snapshot, args.output, args.seconds, args.item_id,

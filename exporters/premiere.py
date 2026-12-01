@@ -1,6 +1,5 @@
 """Offline content snapshot; the selected Article order is the timeline order."""
 
-import hashlib
 import json
 import re
 from pathlib import Path
@@ -9,22 +8,25 @@ from uuid import uuid4
 from config import OUTPUT_DIR
 from models.ai_summary import AISummary
 from models.article import Article
+from models.news import is_manual_id, is_news_url, news_id
 from models.export_context import ExportContext
 from services.cancellation import CancelCheck, no_cancel
 from utils.output_files import reserved_output
+from utils.text import mission_display_name
 
 PROTOCOL_VERSION = "1.0"
 
 
-def export_premiere(
+def build_snapshot(
     articles: list[Article],
     ai_summaries: dict[str, AISummary],
     context: ExportContext,
     language: str,
     cancel_check: CancelCheck = no_cancel,
     launches: list[dict] | None = None,
-) -> Path:
-    """Export this run's in-memory result, without fetching or invoking AI."""
+    *, job_id: str | None = None,
+) -> dict:
+    """Build the same content for direct editing or the portable JSON export."""
     cancel_check()
     items = []
     seen = set()
@@ -35,20 +37,19 @@ def export_premiere(
             value = getattr(news, field)
             if not isinstance(value, str):
                 raise ValueError(f"Premiere: {field} must be a string")
-        if not news.url.strip() or not news.source.strip():
+        if not news.source.strip():
             raise ValueError("Premiere: URL and source are required")
-        if not re.fullmatch(r"https?://[^\s/]+(?:/[^\s]*)?", news.url, re.IGNORECASE):
+        if not is_news_url(news.url) and not (is_manual_id(news.manual_id) and news.url==''):
             raise ValueError("Premiere: URL must be an HTTP(S) URL without whitespace")
-        # News/Article carry no stable ID; SQLite's row ID is not in this run.
-        item_id = "url-sha256:" + hashlib.sha256(news.url.encode("utf-8")).hexdigest()
+        item_id = news_id(news.key)
         if item_id in seen:
             raise ValueError(f"Premiere: duplicate news URL: {news.url}")
         seen.add(item_id)
-        localized = context.localized_titles.get(news.url)
+        localized = context.localized_titles.get(news.key)
         title = localized if isinstance(localized, str) and localized.strip() else news.title
         if not title.strip():
             raise ValueError(f"Premiere: title is required: {news.url}")
-        ai = ai_summaries.get(news.url)
+        ai = ai_summaries.get(news.key)
         if ai is not None and not isinstance(ai.summary, str):
             raise ValueError("Premiere: AI summary must be a string")
         use_ai = ai is not None and bool(ai.summary.strip())
@@ -77,7 +78,7 @@ def export_premiere(
         raise ValueError("Premiere: report_title must be a string")
     payload = {
         "protocol_version": PROTOCOL_VERSION,
-        "job_id": str(uuid4()),
+        "job_id": job_id or str(uuid4()),
         "report_title": context.report_title if context.report_title.strip() else "SpaceWeekly",
         "language": language,
         "order_policy": "selected_articles_input_order",
@@ -110,7 +111,20 @@ def export_premiere(
                     if not isinstance(fields[key], str):
                         raise ValueError(f'Premiere: invalid launch {key}')
                     record['launch'][key] = fields[key]
+            if isinstance(fields.get('description_zh'), str):
+                record['launch']['description_zh'] = fields['description_zh']
+            record['summary'] = mission_display_name(record['summary'])
+            if isinstance(launch.get('launch_context'), dict):
+                from copy import deepcopy
+                record['launch_context'] = deepcopy(launch['launch_context'])
+                from services.launch_display import resolve_launch
+                record['display_record']=resolve_launch(launch['launch_context'])
             payload['launches'].append(record)
+    return payload
+
+
+def export_premiere(articles,ai_summaries,context,language,cancel_check=no_cancel,launches=None) -> Path:
+    payload = build_snapshot(articles,ai_summaries,context,language,cancel_check,launches)
     with reserved_output(OUTPUT_DIR, ".premiere.json") as (output_path, temp_path):
         cancel_check()
         temp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")

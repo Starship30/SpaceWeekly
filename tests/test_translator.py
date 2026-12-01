@@ -78,7 +78,7 @@ class JsonResponseTests(unittest.TestCase):
     def test_empty_response_retries_then_succeeds(self):
         provider = Mock(model="test-model")
 
-        with patch("ai.providers.complete", side_effect=["", '{"translation":"星舰"}']):
+        with patch("ai.providers.complete_with_metadata", side_effect=[dict(content=""),dict(content='{"translation":"星舰"}')]):
             data = request_json(
                 "prompt",
                 provider,
@@ -92,7 +92,7 @@ class JsonResponseTests(unittest.TestCase):
         provider = Mock(model="test-model")
         error = APIRequestError("test", "temporary failure", status_code=503)
 
-        with patch("ai.providers.complete", side_effect=error):
+        with patch("ai.providers.complete_with_metadata", side_effect=error):
             with self.assertRaises(APIRequestError):
                 request_json("prompt", provider, module_name="translator_test")
 
@@ -155,6 +155,7 @@ class TranslatorPipelineTests(unittest.TestCase):
         self.settings.web_search_max_results = 5
         self.settings.retry_count = 0
         self.patches = [
+            patch('translator.translator.load_dictionary',return_value={}),
             patch("translator.translator.exact_dictionary_translation", return_value=""),
             patch("translator.translator.dictionary_replace", return_value=("", False)),
             patch("translator.translator.pending_translation", return_value=""),
@@ -222,6 +223,7 @@ class TranslatorPipelineTests(unittest.TestCase):
         search = StubSearchProvider([official_result()])
         cached = {
             "translation": "引力-1",
+            "status": "human_confirmed",
             "source": "web+llm",
             "source_url": official_result().url,
         }
@@ -347,7 +349,7 @@ class TranslatorPipelineTests(unittest.TestCase):
 
 class TranslationCacheTests(unittest.TestCase):
     def test_cache_persists_required_metadata(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(dir='build') as directory:
             path = Path(directory) / "translation_cache.json"
 
             with patch("translator.cache._cache_path", return_value=path):
@@ -371,18 +373,15 @@ class TranslationCacheTests(unittest.TestCase):
 
 
 class WordTranslationCallTests(unittest.TestCase):
-    def test_word_launch_terms_allow_configured_ai_pipeline(self):
-        from exporters.word import _translated_term
+    def test_word_launch_render_does_not_invoke_legacy_translator(self):
+        from exporters.word import _add_launch
+        from feeds.launches import _launch_to_article
 
         translator = Mock()
-        translator.translate_term.return_value = "电子号"
-
-        self.assertEqual(_translated_term("Electron", "rocket", translator), "电子号")
-        translator.translate_term.assert_called_once_with(
-            "Electron",
-            "rocket",
-            allow_ai=True,
-        )
+        article = _launch_to_article(dict(name='Electron | Test', mission=dict(name='Test')))
+        _add_launch(Mock(), article, translator, 'UTC')
+        translator.translate_term.assert_not_called()
+        translator.translate_description.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -1,3 +1,4 @@
+from ui.component import ProductionComponent
 import sys
 from dataclasses import replace
 
@@ -48,7 +49,7 @@ from ui.theme import THEME_LIGHT
 from ui.theme import THEME_SYSTEM
 
 
-class SettingsDialog(QDialog):
+class SettingsDialog(ProductionComponent):
     """Sectioned settings dialog for user and advanced configuration."""
 
     def __init__(self, settings: AppSettings, parent=None) -> None:
@@ -83,6 +84,7 @@ class SettingsDialog(QDialog):
             temperature=self.temperature_spin.value(),
             user_agent=self.user_agent_edit.text().strip(),
             web_search_provider=str(self.search_provider_combo.currentData()),
+            web_search_enabled=self.web_search_check.isChecked(),
             web_search_api_key=self.search_api_key_edit.text().strip(),
             request_timeout=self.timeout_spin.value(),
             connect_timeout=self.connect_timeout_spin.value(),
@@ -126,7 +128,7 @@ class SettingsDialog(QDialog):
             (self.launch_custom_radio, self.launch_start_date_edit, self.launch_end_date_edit),
         ]:
             if custom.isChecked() and start.date() > end.date():
-                QMessageBox.warning(self, tr("settings"), tr("date.range.invalid"))
+                self.report_error( tr("settings"), tr("date.range.invalid"))
                 return
         super().accept()
 
@@ -182,16 +184,19 @@ class SettingsDialog(QDialog):
         self.debug_ai_check = self._check(tr("show.ai.debug"), settings.debug_ai_enabled)
         self.release_mode_check = self._check(tr("release.mode"), settings.release_mode)
         self.user_agent_edit = QLineEdit(settings.user_agent)
+        self.web_search_check = self._check(tr('search.translation.enabled'), settings.web_search_enabled)
         self.search_provider_combo = QComboBox()
-        for key in ('duckduckgo', 'brave', 'wikipedia'):
+        for key in ('duckduckgo', 'deepseek', 'brave', 'wikipedia'):
             self.search_provider_combo.addItem(tr('search.provider.'+key), key)
         self.search_provider_combo.setCurrentIndex(max(0, self.search_provider_combo.findData(settings.web_search_provider.lower())))
         self.search_api_key_edit = QLineEdit(settings.web_search_api_key)
         self.search_api_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
         self.search_api_key_edit.setPlaceholderText(tr('search.api_key.hint'))
-        self.search_api_key_edit.setEnabled(self.search_provider_combo.currentData() == 'brave')
-        self.search_provider_combo.currentIndexChanged.connect(
-            lambda: self.search_api_key_edit.setEnabled(self.search_provider_combo.currentData() == 'brave'))
+        self.search_api_key_edit.setEnabled(self.search_provider_combo.currentData() in ('brave', 'deepseek'))
+        def select_search_provider():
+            self.search_api_key_edit.clear()
+            self.search_api_key_edit.setEnabled(self.search_provider_combo.currentData() in ('brave', 'deepseek'))
+        self.search_provider_combo.currentIndexChanged.connect(select_search_provider)
         self.sqlite_edit = QLineEdit(settings.sqlite_path)
         self.output_edit = QLineEdit(settings.output_dir)
         self.sqlite_check = self._check("", settings.export_sqlite)
@@ -259,7 +264,7 @@ class SettingsDialog(QDialog):
         self.nav.setObjectName("SettingsNav")
         self.nav.setFixedWidth(200)
         self.nav.setSpacing(8)
-        content.setSpacing(22)
+        content.setSpacing(14)
         self.stack = QStackedWidget()
 
         for title, page in [
@@ -301,9 +306,9 @@ class SettingsDialog(QDialog):
         page, layout = self._form_page(tr("appearance"))
         layout.addRow(tr("theme"), self.theme_mode_combo)
         layout.addRow(tr("language"), self.language_combo)
-        reset_button = QPushButton(tr("reset.workspace"))
-        reset_button.clicked.connect(self._reset_workspace)
-        layout.addRow(reset_button)
+        self.workspace_button = QPushButton(tr("reset.workspace"))
+        self.workspace_button.clicked.connect(self._reset_workspace)
+        layout.addRow(self.workspace_button)
 
         return page
 
@@ -360,6 +365,7 @@ class SettingsDialog(QDialog):
 
     def _network_page(self) -> QWidget:
         page, layout = self._form_page(tr("network"))
+        layout.addRow(self.web_search_check)
         layout.addRow(tr('search.provider'), self.search_provider_combo)
         layout.addRow(tr('search.api_key'), self.search_api_key_edit)
         hint = QLabel(tr('search.provider.hint'))
@@ -413,6 +419,8 @@ class SettingsDialog(QDialog):
 
     def _about_page(self) -> QWidget:
         page, layout = self._form_page(tr("about"))
+        self.about_layout = layout
+        self.about_index = 8
         layout.addRow(
             tr("version"),
             QLabel(f"v{app_version()} Professional Edition"),
@@ -437,15 +445,16 @@ class SettingsDialog(QDialog):
         card.setObjectName("SettingsCard")
         card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         card_layout = QVBoxLayout(card)
-        card_layout.setContentsMargins(26, 24, 26, 26)
-        card_layout.setSpacing(24)
+        card_layout.setContentsMargins(18, 16, 18, 18)
+        card_layout.setSpacing(14)
         heading = QLabel(title)
         heading.setObjectName("PanelTitle")
         card_layout.addWidget(heading)
         layout = QFormLayout()
         layout.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-        layout.setHorizontalSpacing(22)
-        layout.setVerticalSpacing(18)
+        layout.setHorizontalSpacing(16)
+        layout.setVerticalSpacing(10)
+        layout.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         card_layout.addLayout(layout)
         wrapper.addWidget(card)
@@ -616,6 +625,9 @@ class SettingsDialog(QDialog):
             edit.setText(path)
 
     def _open_prompt_studio(self) -> None:
+        if hasattr(self, 'open_rules'):
+            self.open_rules()
+            return
         dialog = PromptStudioDialog(self.settings(), self)
 
         if dialog.exec():
@@ -625,6 +637,9 @@ class SettingsDialog(QDialog):
         TermEditorDialog(self.settings(), self).exec()
 
     def _reset_workspace(self) -> None:
+        if hasattr(self, 'open_workspace'):
+            self.open_workspace()
+            return
         dialog = FirstRunWizard(self)
 
         if dialog.exec():
@@ -657,6 +672,9 @@ class SettingsDialog(QDialog):
         self._model_timer.start()
 
     def _discover_models(self) -> None:
+        if hasattr(self,'discover_models'):
+            self.discover_models()
+            return
         if not self.api_key_edit.text().strip() or not self.base_url_edit.text().strip():
             self.model_status.setText(tr("models.key.required"))
             return
@@ -687,12 +705,15 @@ class SettingsDialog(QDialog):
         self.model_status.setText(tr("models.found", count=len(models)))
 
     def _test_connection(self) -> None:
+        if hasattr(self,'check_connection'):
+            self.check_connection()
+            return
         if not self.api_key_edit.text().strip():
-            QMessageBox.warning(self, tr("test.connection"), tr("missing.api.key"))
+            self.report_error( tr("test.connection"), tr("missing.api.key"))
             return
 
         if not self.base_url_edit.text().strip():
-            QMessageBox.warning(self, tr("test.connection"), tr("missing.model.config"))
+            self.report_error( tr("test.connection"), tr("missing.model.config"))
             return
 
         settings = self.settings()
