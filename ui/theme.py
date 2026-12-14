@@ -20,8 +20,11 @@ THEME_SYSTEM = "system"
 THEME_LIGHT = "light"
 THEME_DARK = "dark"
 THEME_MODES = {THEME_SYSTEM, THEME_LIGHT, THEME_DARK}
-WORKSPACE_GAP=12
-TYPE_SIZES=dict(page_type=26,section_type=16,body_type=14,muted_type=12)
+PAGE_MARGIN = 20
+CARD_PADDING = 16
+WORKSPACE_GAP = 12
+CONTROL_GAP = 10
+TYPE_SIZES = dict(page_type=24, section_type=16, body_type=14, muted_type=12)
 
 
 @dataclass(frozen=True)

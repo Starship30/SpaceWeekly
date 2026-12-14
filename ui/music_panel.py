@@ -71,7 +71,7 @@ class MusicPanel(QWidget):
 
     def __init__(self,parent=None):
         super().__init__(parent)
-        self.setObjectName('WorkspacePanel');self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        self.setObjectName('CardPanel');self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.edition={};self.player=None
         layout=QVBoxLayout(self);layout.setContentsMargins(12,8,12,8);layout.setSpacing(8)
         row=QHBoxLayout();title=QLabel('背景配乐');title.setObjectName('SectionTitle');row.addWidget(title)

@@ -1,3 +1,7 @@
+from utils.ssl_setup import configure_ssl
+
+configure_ssl()
+
 import ctypes
 import logging
 import sys

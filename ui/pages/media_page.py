@@ -85,7 +85,7 @@ class MediaPage(QWidget):
         r = self.roundup
         page = QWidget()
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setContentsMargins(0, 0, 8, 20)
         layout.setSpacing(WORKSPACE_GAP)
 
         setup_row = QHBoxLayout()

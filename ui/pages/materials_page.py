@@ -2,7 +2,7 @@
 from html import escape
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor, QPixmap
+from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -19,8 +19,8 @@ from PySide6.QtWidgets import (
 
 from i18n import tr
 from services import launch_roundup as roundup
-from ui.component import ContentBrowser, SegmentedTabs, detail_icon, launch_badge
-from ui.theme import WORKSPACE_GAP
+from ui.component import ContentBrowser, EmptyStateCard, SegmentedTabs, detail_icon, launch_badge
+from ui.theme import CARD_PADDING, CONTROL_GAP, WORKSPACE_GAP
 
 
 def _wrap_scroll(widget: QWidget) -> QScrollArea:
@@ -92,7 +92,6 @@ class MaterialsPage(QWidget):
 
         self.complete_launch_materials_button = r.refresh_button
         more = QPushButton("更多")
-        more.setObjectName("LaunchAction")
         more.setMinimumWidth(86)
         menu = QMenu(more)
         for label, action in [
@@ -112,15 +111,16 @@ class MaterialsPage(QWidget):
 
         # Right-hand detail panel
         detail = QWidget()
-        detail.setObjectName("DetailPanel")
+        detail.setObjectName("CardPanel")
+        detail.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         detail.setAccessibleName("任务详情")
         layout = QVBoxLayout(detail)
-        layout.setContentsMargins(20, 14, 20, 22)
-        layout.setSpacing(10)
+        layout.setContentsMargins(CARD_PADDING, CARD_PADDING, CARD_PADDING, CARD_PADDING)
+        layout.setSpacing(CONTROL_GAP)
 
         header = QHBoxLayout()
         self.launch_title = QLabel()
-        self.launch_title.setObjectName("LaunchDetailTitle")
+        self.launch_title.setObjectName("SectionTitle")
         self.launch_title.setWordWrap(True)
         self.launch_title.setTextInteractionFlags(
             Qt.TextInteractionFlag.LinksAccessibleByMouse | Qt.TextInteractionFlag.LinksAccessibleByKeyboard
@@ -129,6 +129,7 @@ class MaterialsPage(QWidget):
         header.addWidget(self.launch_title, 1)
 
         self.launch_status = QLabel()
+        self.launch_status.setObjectName("StatusBadge")
         self.launch_status.setAlignment(Qt.AlignmentFlag.AlignCenter)
         header.addWidget(self.launch_status, 0, Qt.AlignmentFlag.AlignTop)
         layout.addLayout(header)
@@ -166,7 +167,7 @@ class MaterialsPage(QWidget):
             icon.setFixedSize(24, 24)
             self.launch_meta_icons.append(icon)
             row.addWidget(icon, 0, Qt.AlignmentFlag.AlignTop)
-            field.setObjectName("LaunchDetailHint")
+            field.setObjectName("MutedText")
             field.setTextFormat(Qt.TextFormat.PlainText)
             field.setWordWrap(True)
             row.addWidget(field, 1)
@@ -177,7 +178,7 @@ class MaterialsPage(QWidget):
         self.launch_summary_title.setObjectName("SectionTitle")
         card.addWidget(self.launch_summary_title)
         self.launch_summary = QLabel()
-        self.launch_summary.setObjectName("LaunchDetailHint")
+        self.launch_summary.setObjectName("MutedText")
         self.launch_summary.setTextFormat(Qt.TextFormat.PlainText)
         self.launch_summary.setWordWrap(True)
         card.addWidget(self.launch_summary)
@@ -187,7 +188,6 @@ class MaterialsPage(QWidget):
 
         actions = QHBoxLayout()
         full = QPushButton("编辑本期内容")
-        full.setObjectName("DetailAction")
         full.clicked.connect(lambda: self._guard(self.edit_launch_content))
         actions.addWidget(full)
         evidence = QPushButton(tr("production.show_evidence"))
@@ -218,6 +218,14 @@ class MaterialsPage(QWidget):
         left.setContentsMargins(0, 0, 0, 0)
         left.setSpacing(8)
         left.addWidget(summary)
+        self.launch_empty_card = EmptyStateCard(
+            "当前统计区间暂无发射记录",
+            "可点击右上角「补全中文资料」，或通过「更多 → 刷新发射列表（联网）」拉取本期发射任务。",
+            "刷新发射列表（联网）",
+            lambda: self._guard(r._refresh),
+        )
+        self.launch_empty_card.hide()
+        left.addWidget(self.launch_empty_card)
         left.addWidget(r.tasks, 1)
 
         split = QSplitter()
@@ -311,9 +319,11 @@ class MaterialsPage(QWidget):
 
     def update_launch_detail(self) -> None:
         row = self.roundup.tasks.currentRow()
+        has_rows = bool(self.roundup.draft["selection"])
+        self.launch_empty_card.setVisible(not has_rows)
         if row < 0 or row >= len(self.roundup.draft["selection"]):
             self._detail_id = None
-            self.launch_title.setText("请选择一项发射任务")
+            self.launch_title.setText("请选择一项发射任务" if has_rows else "暂无发射任务")
             self.launch_title.setToolTip("")
             self.launch_details.clear()
             self.launch_status.hide()
@@ -324,12 +334,14 @@ class MaterialsPage(QWidget):
             self.save_launch_name_button.setEnabled(False)
             for button in self.launch_detail_actions:
                 button.setEnabled(False)
+                button.setToolTip("请先在左侧列表选择一项发射任务")
             return
 
         self.launch_status.show()
         self.launch_detail_body.show()
         for button in self.launch_detail_actions:
             button.setEnabled(True)
+            button.setToolTip("")
         identifier = self.roundup.draft["selection"][row]["id"]
         item = next(i for i in self.roundup.draft["snapshot"]["items"] if i["ll2_id"] == identifier)
         names = roundup.display_names(item)
@@ -349,11 +361,9 @@ class MaterialsPage(QWidget):
         )
         self.launch_title.setToolTip("点击修改本期任务名称\n原文：" + item["english_name"])
         label, state = launch_badge(event_result(item, self.roundup.draft))
-        tint = QColor(colors.get("log_" + state, colors["text_muted"]))
-        self.launch_status.setStyleSheet(
-            f"color:{tint.name()}; background:rgba({tint.red()},{tint.green()},{tint.blue()},28); "
-            f"border-radius:13px; padding:4px 12px; font-weight:600;"
-        )
+        self.launch_status.setProperty("badgeState", state)
+        self.launch_status.style().unpolish(self.launch_status)
+        self.launch_status.style().polish(self.launch_status)
         self.launch_status.setText(label)
         self.launch_time.setText("发射时间\n" + (format_datetime(names.get("net", ""), "Asia/Shanghai")[:16] or "待确认"))
         self.launch_rocket.setText("火箭  " + (names["rocket"] or "待确认"))

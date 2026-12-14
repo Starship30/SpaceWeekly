@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
 from config import app_version
 from i18n import tr
 from ui.component import configure_table
-from ui.theme import WORKSPACE_GAP
+from ui.theme import CARD_PADDING, CONTROL_GAP, WORKSPACE_GAP
 from ui.widgets.combo_box import RoundedComboBox as QComboBox
 
 
@@ -119,11 +119,10 @@ class SettingsPage(QWidget):
         from ui.update_panel import UpdatePanel
 
         self.updates = UpdatePanel(workspace)
-        self.preferences.about_layout.addRow(self.updates)
 
         ai_network = QWidget()
         ai_network_box = QVBoxLayout(ai_network)
-        ai_network_box.setContentsMargins(0, 0, 0, 0)
+        ai_network_box.setContentsMargins(0, 0, 8, 24)
         ai_network_box.setSpacing(WORKSPACE_GAP)
         ai_network_box.addWidget(self.preferences.ai_page)
         ai_network_box.addWidget(self.preferences.network_page)
@@ -131,26 +130,27 @@ class SettingsPage(QWidget):
 
         general = QWidget()
         general_box = QVBoxLayout(general)
-        general_box.setContentsMargins(0, 0, 0, 0)
+        general_box.setContentsMargins(0, 0, 8, 24)
         general_box.setSpacing(WORKSPACE_GAP)
         general_box.addWidget(self.preferences.appearance_page)
         general_box.addWidget(self.preferences.about_page)
+        general_box.addWidget(self.updates)
         general_box.addStretch(1)
 
         advanced = QWidget()
         advanced_box = QVBoxLayout(advanced)
-        advanced_box.setContentsMargins(0, 0, 0, 0)
+        advanced_box.setContentsMargins(0, 0, 8, 24)
         advanced_box.setSpacing(WORKSPACE_GAP)
         advanced_box.addWidget(self.preferences.advanced_page)
 
         tools_card = QWidget()
-        tools_card.setObjectName("SettingsCard")
+        tools_card.setObjectName("CardPanel")
         tools_card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         tools_layout = QVBoxLayout(tools_card)
-        tools_layout.setContentsMargins(18, 16, 18, 18)
-        tools_layout.setSpacing(10)
+        tools_layout.setContentsMargins(CARD_PADDING, CARD_PADDING, CARD_PADDING, CARD_PADDING)
+        tools_layout.setSpacing(CONTROL_GAP)
         tools_title = QLabel("词典与诊断工具")
-        tools_title.setObjectName("PanelTitle")
+        tools_title.setObjectName("SectionTitle")
         tools_layout.addWidget(tools_title)
         tools_row = QHBoxLayout()
         self._btn("术语词典", self.open_terms_requested.emit, tools_row)
@@ -186,20 +186,25 @@ class SettingsPage(QWidget):
         body.addWidget(self.settings_stack, 1)
         layout.addLayout(body, 1)
 
-        actions = QHBoxLayout()
+        footer_bar = QWidget()
+        footer_bar.setObjectName("SettingsFooter")
+        actions = QHBoxLayout(footer_bar)
+        actions.setContentsMargins(0, 12, 0, 0)
         actions.addStretch(1)
         self.apply_button = self._btn("production.apply_settings", self.apply_preferences_requested.emit, actions, True)
         self.rules_button = self._btn("production.apply_rules", self.apply_rules_requested.emit, actions, True)
         self.voice_button = self._btn("production.save_voice", self.save_voice_requested.emit, actions, True)
 
         def show_actions(index: int) -> None:
+            has_action = index in (0, 1, 2, 4, 5)
+            footer_bar.setVisible(has_action)
             self.apply_button.setVisible(index in (0, 4, 5))
             self.rules_button.setVisible(index == 1)
             self.voice_button.setVisible(index == 2)
 
         self.settings_nav.currentRowChanged.connect(show_actions)
         show_actions(0)
-        layout.addLayout(actions)
+        layout.addWidget(footer_bar)
 
     def _btn(self, key: str, slot, layout: QHBoxLayout, primary: bool = False) -> QPushButton:
         button = QPushButton(tr(key))

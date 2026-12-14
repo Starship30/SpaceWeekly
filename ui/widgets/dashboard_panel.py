@@ -39,7 +39,7 @@ class DashboardPanel(QWidget):
     def __init__(self, settings: AppSettings, parent=None, *, embedded: bool = False) -> None:
         super().__init__(parent)
         self._embedded = embedded
-        self.setObjectName("WorkspacePanel")
+        self.setObjectName("CardPanel")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self._build_ui()
         self.apply_settings(settings)
@@ -108,10 +108,10 @@ class DashboardPanel(QWidget):
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(18, 18, 18, 18)
+        layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(12)
         title = QLabel(tr("production.collection_scope"))
-        title.setObjectName("PanelTitle")
+        title.setObjectName("SectionTitle")
         layout.addWidget(title)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -155,7 +155,7 @@ class DashboardPanel(QWidget):
         form.addRow("", self.news_dedup_check)
         controls_layout.addLayout(form)
         limit_hint = QLabel(tr("news.limit.hint"))
-        limit_hint.setObjectName("Eyebrow")
+        limit_hint.setObjectName("MutedText")
         limit_hint.setWordWrap(True)
         controls_layout.addWidget(limit_hint)
         controls_layout.addWidget(self._filter_level_box())

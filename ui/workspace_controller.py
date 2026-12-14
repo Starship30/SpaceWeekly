@@ -242,6 +242,7 @@ class WorkspaceController(QObject):
         launches_cnt = self.launch_count()
         key = "production.export_selection" if news_cnt or launches_cnt else "production.export_empty_selection"
         ep.export_contents.setText(tr(key, news=news_cnt, launches=launches_cnt))
+        ep.empty_scope_card.setVisible(news_cnt == 0 and launches_cnt == 0)
         ep.export_voice_row.setVisible(True)
         ep.export_voice_state.setText(tr("production.voice_ready" if self.voice_configured() else "production.voice_missing"))
 
@@ -1467,6 +1468,7 @@ class WorkspaceController(QObject):
         buttons.accepted.connect(save_dialog)
         refresh()
         if dialog.exec() == QDialog.DialogCode.Accepted:
+            ws.news.prune_out_of_range()
             ws.news._update_script_rows()
             self.apply_mode()
             self.notify_changed()
@@ -1659,7 +1661,14 @@ class WorkspaceController(QObject):
         skip = {identifier for identifier, draft in ws.news.voices.items() if has_existing_spoken(draft)}
         skip.update(identifier for identifier, row in ws.news.narration_failures.items() if row.get("已跳过"))
         skip.update(news_id(key) for key in ws.news.merged_members())
-        bundle["editorial_protected"] = [key for key, checked in ws.news.script_preferences.items() if checked]
+        protected_keys = {key for key, checked in ws.news.script_preferences.items() if checked}
+        protected_keys.update(ws.news.edited)
+        protected_keys.update(
+            a.news.key
+            for a in ws.news._rows("articles")
+            if ws.news.in_edition(a) and news_id(a.news.key) in skip
+        )
+        bundle["editorial_protected"] = list(protected_keys)
         bundle["editorial_merges"] = {key: row for key, row in bundle.get("news_events", {}).items() if "merged_checks" in row}
         bundle["editorial_launches"] = deepcopy(ws.roundup.draft["snapshot"]["items"])
         self._news_job(
@@ -2619,7 +2628,7 @@ class WorkspaceController(QObject):
             text = component.status.text()
             if self._last_statuses.get(key) != text:
                 self._last_statuses[key] = text
-                ws.log.append_html(escape(key + ": " + text))
+                ws.log.append_text(key + ": " + text)
                 page = ws.navigation.currentRow()
                 if not rows and (
                     (key == "roundup" and self.mode == "roundup" and page in (0, 1, 2, 3))

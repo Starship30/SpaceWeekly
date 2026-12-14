@@ -22,7 +22,7 @@ class FeedPanel(QWidget):
 
     def __init__(self, feeds: list[FeedSource], parent=None) -> None:
         super().__init__(parent)
-        self.setObjectName("WorkspacePanel")
+        self.setObjectName("CardPanel")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.feeds = list(feeds)
         self.setMinimumWidth(300)
@@ -58,10 +58,10 @@ class FeedPanel(QWidget):
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(18, 18, 12, 18)
+        layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(10)
         title = QLabel(tr("feed.sources"))
-        title.setObjectName("PanelTitle")
+        title.setObjectName("SectionTitle")
         layout.addWidget(title)
         self.feed_list = QListWidget()
         self.feed_list.setSpacing(3)

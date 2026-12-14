@@ -37,7 +37,7 @@ from ui.pages.script_page import ScriptPage
 from ui.pages.settings_page import SettingsPage
 from ui.prompt_studio_dialog import PromptStudioDialog
 from ui.settings_dialog import SettingsDialog
-from ui.theme import WORKSPACE_GAP
+from ui.theme import PAGE_MARGIN, WORKSPACE_GAP
 from ui.video_download_dialog import VideoDownloadDialog
 from ui.video_intro_dialog import VideoIntroDialog
 from ui.widgets.combo_box import RoundedComboBox as QComboBox
@@ -61,6 +61,10 @@ class TaskSummary(QLabel):
         compact = text.splitlines()[0] if text else ""
         if compact.startswith("已导出："):
             compact = "导出完成，可在导出页打开成果。"
+        elif any(tag in compact for tag in ("分页完整", "参考译文", "确认状态分开显示", "未联网")):
+            count = re.search(r"(\d+)\s*[条项个]", compact)
+            prefix = "发射资料已更新" if ("发射" in compact or "资料" in compact) else "数据已更新"
+            compact = f"{prefix}（{count.group(1)} 条）· 详情见日志" if count else f"{prefix} · 详情见日志"
         elif re.search(r"Traceback|HTTPS?ConnectionPool|HTTPError|NameResolutionError|WinError|No such file", compact):
             compact = (
                 "采集不完整，请重试联网刷新；详情见任务与日志。"
@@ -115,6 +119,8 @@ class ProductionWorkspace(QWidget):
 
     def __init__(self, settings, feeds, theme, parent=None) -> None:
         super().__init__(parent)
+        self.setObjectName("ProductionWorkspace")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.theme = theme
         self._last_page = 0
         self._last_diagnostic = None
@@ -196,14 +202,15 @@ class ProductionWorkspace(QWidget):
         header.addStretch()
 
         self.save_button = self.button("production.save", self.controller.save, header)
-        settings_button = self.button("settings", self.show_settings, header)
+        self.settings_button = self.button("settings", self.show_settings, header)
+        self.settings_button.setCheckable(True)
         more = QPushButton(tr("production.more"))
         menu = QMenu(more)
         menu.addAction(tr("production.workspace"), self.controller.choose_workspace)
         menu.addAction(tr("production.open_edition"), lambda: self.guard(self.controller.open_edition))
         more.setMenu(menu)
         header.addWidget(more)
-        for action in (self.save_button, settings_button, more):
+        for action in (self.save_button, self.settings_button, more):
             action.setProperty("headerAction", True)
         outer.addWidget(top)
 
@@ -225,7 +232,7 @@ class ProductionWorkspace(QWidget):
         body.addWidget(self.navigation)
 
         content_box = QVBoxLayout()
-        content_box.setContentsMargins(25, 19, 25, 17)
+        content_box.setContentsMargins(PAGE_MARGIN, PAGE_MARGIN, PAGE_MARGIN, 16)
         content_box.setSpacing(WORKSPACE_GAP)
 
         page_header = QHBoxLayout()
@@ -414,6 +421,7 @@ class ProductionWorkspace(QWidget):
         # ExportPage
         ep = self.export_page
         ep.review_script_requested.connect(self._review_export_scope)
+        ep.go_materials_requested.connect(lambda: self.navigation.setCurrentRow(0))
         ep.configure_voice_requested.connect(self.show_voice_settings)
         ep.choose_output_requested.connect(c.choose_output)
         ep.export_complete_requested.connect(c.export_complete)
@@ -494,6 +502,7 @@ class ProductionWorkspace(QWidget):
 
     def _navigated(self, index: int) -> None:
         self.inspector.hide()
+        self.settings_button.setChecked(index < 0)
         if index != 2:
             self.controller.release_preview()
             self.intro._stop_preview()
@@ -560,7 +569,7 @@ class ProductionWorkspace(QWidget):
     def record_diagnostic(self, value) -> None:
         self._last_diagnostic = value
         self.last_diagnostic_button.show()
-        self.log.append_html(escape(json.dumps(value, ensure_ascii=False, default=str)))
+        self.log.append_text(json.dumps(value, ensure_ascii=False, default=str))
 
     def inspect_news_failure(self, failure: dict) -> None:
         self.inspect(failure)
@@ -645,6 +654,11 @@ class ProductionWorkspace(QWidget):
 
     def save(self): return self.controller.save()
     def checkpoint(self): return self.controller.checkpoint()
+    def content_state(self, *, for_poll=False): return self.controller.content_state(for_poll=for_poll)
+    def snapshot(self): return self.controller.snapshot()
+    def task_rows(self): return self.controller.task_rows()
+    @property
+    def results(self): return self.controller.results
     def busy(self): return self.controller.busy()
     def cancel_all(self): return self.controller.cancel_all()
     def request_leave(self, target="close", *, cancel_running=False): return self.controller.request_leave(target, cancel_running=cancel_running)

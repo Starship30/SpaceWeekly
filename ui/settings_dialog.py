@@ -98,7 +98,7 @@ class SettingsDialog(ProductionComponent):
             export_premiere=False,
             theme_mode=str(self.theme_mode_combo.currentData()),
             language="zh_CN",
-            release_mode=self.release_mode_check.isChecked(),
+            release_mode=True,
             aerospace_translation_enabled=self.aerospace_translation_check.isChecked(),
             aerospace_translation_mode=str(self.aerospace_translation_mode_combo.currentData()),
             display_timezone=str(self.display_timezone_combo.currentData()),
@@ -137,7 +137,7 @@ class SettingsDialog(ProductionComponent):
         self.model_combo.addItems(list(dict.fromkeys([settings.deepseek_model, *settings.model_candidates])))
         self.model_combo.setCurrentText(settings.deepseek_model)
         self.model_status = QLabel(tr("models.key.required"))
-        self.model_status.setObjectName("Eyebrow")
+        self.model_status.setObjectName("MutedText")
         self.model_status.setWordWrap(True)
         self._model_request = None
         self._model_timer = QTimer(self)
@@ -152,7 +152,9 @@ class SettingsDialog(ProductionComponent):
         self.temperature_spin = QDoubleSpinBox()
         self.temperature_spin.setRange(0, 2)
         self.temperature_spin.setSingleStep(0.1)
+        self.temperature_spin.setFixedWidth(130)
         self.temperature_spin.setValue(settings.temperature)
+        self.temperature_spin.setToolTip("控制 AI 生成文本的随机性（0 最稳定，数值越大越发散，建议 0.2）")
         self.timeout_spin = self._spin(1, 300, settings.request_timeout)
         self.connect_timeout_spin = self._spin(1, 120, settings.connect_timeout)
         self.read_timeout_spin = self._spin(1, 300, settings.read_timeout)
@@ -200,11 +202,11 @@ class SettingsDialog(ProductionComponent):
         main.setSpacing(20)
         header = QHBoxLayout()
         title = QLabel(tr("settings"))
-        title.setObjectName("HeroTitle")
+        title.setObjectName("PageTitle")
         header.addWidget(title)
         header.addStretch()
         brand = QLabel(f"SPACEWEEKLY   /   v{app_version()}")
-        brand.setObjectName("Eyebrow")
+        brand.setObjectName("MutedText")
         header.addWidget(brand)
         main.addLayout(header)
         content = QHBoxLayout()
@@ -220,6 +222,8 @@ class SettingsDialog(ProductionComponent):
         self.network_page = self._network_page()
         self.advanced_page = self._advanced_page()
         self.about_page = self._about_page()
+        if self._embedded:
+            return
 
         for title, page in [
             ("外观与工作区", self.appearance_page),
@@ -360,9 +364,8 @@ class SettingsDialog(ProductionComponent):
         return page
 
     def _advanced_page(self) -> QWidget:
-        page, layout = self._form_page(tr("advanced"))
-        layout.addRow(tr("advanced.params"), self._advanced_ai_row())
-        layout.addRow(self.release_mode_check)
+        page, layout = self._form_page("高级选项")
+        layout.addRow("生成随机度 (Temperature)", self.temperature_spin)
         layout.addRow(self.debug_ai_check)
 
         return page
@@ -373,7 +376,7 @@ class SettingsDialog(ProductionComponent):
         self.about_index = 4
         layout.addRow(
             tr("version"),
-            QLabel(f"v{app_version()} Professional Edition"),
+            QLabel(f"v{app_version()} 专业版"),
         )
         github_label = QLabel(
         '<a href="https://github.com/Starship30/SpaceWeekly/">https://github.com/Starship30/SpaceWeekly/</a>'
@@ -392,13 +395,13 @@ class SettingsDialog(ProductionComponent):
         wrapper = QVBoxLayout(page)
         wrapper.setContentsMargins(0, 0, 0, 0)
         card = QWidget()
-        card.setObjectName("SettingsCard")
+        card.setObjectName("CardPanel")
         card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         card_layout = QVBoxLayout(card)
-        card_layout.setContentsMargins(18, 16, 18, 18)
-        card_layout.setSpacing(14)
+        card_layout.setContentsMargins(16, 16, 16, 16)
+        card_layout.setSpacing(12)
         heading = QLabel(title)
-        heading.setObjectName("PanelTitle")
+        heading.setObjectName("SectionTitle")
         card_layout.addWidget(heading)
         layout = QFormLayout()
         layout.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
@@ -408,7 +411,8 @@ class SettingsDialog(ProductionComponent):
         layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         card_layout.addLayout(layout)
         wrapper.addWidget(card)
-        wrapper.addStretch(1)
+        if not self._embedded:
+            wrapper.addStretch(1)
         return page, layout
 
     def _advanced_ai_row(self) -> QWidget:

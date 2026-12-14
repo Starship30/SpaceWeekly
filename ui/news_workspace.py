@@ -9,7 +9,7 @@ from PySide6.QtGui import QIcon, QPixmap,QDesktopServices
 from PySide6.QtCore import QUrl
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QListWidget,
     QListWidgetItem, QSplitter, QTextBrowser, QLineEdit, QPlainTextEdit, QLabel, QMessageBox,QFileDialog,QMenu,QInputDialog,
-    QCheckBox,QToolButton,QDialog,QSizePolicy,QFormLayout,QDialogButtonBox,QAbstractItemView)
+    QCheckBox,QDialog,QSizePolicy,QFormLayout,QDialogButtonBox,QAbstractItemView)
 
 from i18n import tr
 from models.ai_summary import AISummary
@@ -19,7 +19,8 @@ from services.launch_roundup import digest
 from services.roundup_audio import reading_text
 from models.article import Article
 from models.news import News, is_news_url, news_id
-from ui.component import SegmentedTabs
+from ui.component import EmptyStateCard, SegmentedTabs
+from ui.theme import CARD_PADDING, CONTROL_GAP
 from ui.caption_editor import edit_news_captions
 from ui.widgets.combo_box import RoundedComboBox
 
@@ -95,10 +96,12 @@ class NewsWorkspace(QWidget):
         source_list=QWidget();source_layout=QVBoxLayout(source_list)
         source_layout.setContentsMargins(0,0,0,0)
         self._list_controls(source_layout,'sources')
+        self.news_empty_card=EmptyStateCard('还没有本期新闻资料','点击「采集新闻」一键拉取已启用来源，或点击「新建新闻」手动录入。','采集新闻',self.collect_requested.emit)
+        source_layout.addWidget(self.news_empty_card)
         source_layout.addWidget(self.sources,1);split.addWidget(source_list)
-        detail=QWidget();detail.setObjectName('WorkspacePanel');detail_layout=QVBoxLayout(detail)
-        detail_layout.setContentsMargins(14,12,14,12)
-        self.source_title=QLabel();self.source_title.setObjectName('PanelTitle');self.source_title.setWordWrap(True)
+        detail=QWidget();detail.setObjectName('CardPanel');detail.setAttribute(Qt.WidgetAttribute.WA_StyledBackground,True);detail_layout=QVBoxLayout(detail)
+        detail_layout.setContentsMargins(CARD_PADDING,CARD_PADDING,CARD_PADDING,CARD_PADDING);detail_layout.setSpacing(CONTROL_GAP)
+        self.source_title=QLabel();self.source_title.setObjectName('SectionTitle');self.source_title.setWordWrap(True)
         self.source_title.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred)
         self.source_title.setTextFormat(Qt.TextFormat.PlainText);detail_layout.addWidget(self.source_title)
         source_row=QHBoxLayout();self.source_meta=QLabel();self.source_meta.setObjectName('MutedText')
@@ -151,7 +154,7 @@ class NewsWorkspace(QWidget):
         self.filtered_count=QLabel();self.filtered_count.setObjectName('MutedText');controls.addWidget(self.filtered_count)
         controls.addStretch()
         for text,action in (('上移',lambda:self.move_article(-1)),('下移',lambda:self.move_article(1))):
-            button=QToolButton();button.setText(text);button.clicked.connect(action);controls.addWidget(button);self.script_actions.append(button)
+            button=QPushButton(text);button.setObjectName('TextButton');button.setAutoDefault(False);button.clicked.connect(action);controls.addWidget(button);self.script_actions.append(button)
         self.script_actions[0].setShortcut('Alt+Up');self.script_actions[1].setShortcut('Alt+Down')
         self.list_more=QPushButton('更多')
         menu=QMenu(self.list_more);self.merge_button=menu.addAction('合并成一条',self.show_merge)
@@ -163,6 +166,8 @@ class NewsWorkspace(QWidget):
         self.articles.itemChanged.connect(self._choose_script)
         self.articles.currentRowChanged.connect(self._article)
         self._list_controls(list_layout,'articles')
+        self.script_empty_card=EmptyStateCard('还没有新闻稿件','点击上方「生成新闻稿」由 AI 自动筛选并撰写口播稿与摘要。','生成新闻稿',self._generate)
+        list_layout.addWidget(self.script_empty_card)
         list_layout.addWidget(self.articles,1)
         self.selection_hint=QLabel();self.selection_hint.setWordWrap(True);list_layout.addWidget(self.selection_hint)
         self.selection_hint.setToolTip('勾选决定本期导出和失败重试的范围，高亮行决定右侧正在编辑的新闻。')
@@ -251,6 +256,7 @@ class NewsWorkspace(QWidget):
         self.new_button.setEnabled(not running)
         self.edit_source.setEnabled(not running)
         self.proposal.setEnabled(not running and self.current_article() is not None)
+        self.proposal.setToolTip('后台任务进行中' if running else ('请先选择一条新闻' if self.current_article() is None else '为列表当前打开的这条新闻生成口播提案。'))
         self._update_script_rows()
         self.title.setReadOnly(running);self.summary.setReadOnly(running);self.oral.setReadOnly(running)
         for field in self.screen_fields.values():field.setReadOnly(running)
@@ -327,11 +333,12 @@ class NewsWorkspace(QWidget):
         old_bundle=self.bundle or {}
         merged={key:row for key,row in old_bundle.get('news_events',{}).items() if 'merged_checks' in row}
         merged_sources={key for row in merged.values() for key in row['merged_checks']}
-        saved=[a for a in old_bundle.get('articles',[]) if a.news.key in merged_sources or a.news.key in self.script_preferences or a.news.key in self.edited
-               or (voice:=self.voices.get(news_id(a.news.key))) and news_voice.has_existing_spoken(voice)]
+        saved=[a for a in old_bundle.get('articles',[]) if self.in_edition(a) and (
+               a.news.key in merged_sources or a.news.key in self.script_preferences or a.news.key in self.edited
+               or (voice:=self.voices.get(news_id(a.news.key))) and news_voice.has_existing_spoken(voice))]
         originals=(self.bundle or {}).get('source_articles',[])
         before={a.news.key for a in originals}
-        manual=[a for a in originals if a.news.manual_id]
+        manual=[a for a in originals if a.news.manual_id and self.in_edition(a)]
         if collected or not self.bundle:
             bundle['source_articles']=list(bundle['articles'])
             if manual:
@@ -351,15 +358,27 @@ class NewsWorkspace(QWidget):
         sources={a.news.key for a in bundle['source_articles']}
         bundle['articles'].extend(a for a in saved if a.news.key not in keys)
         bundle['source_articles'].extend(a for a in saved if a.news.key not in sources)
+        keys={a.news.key for a in bundle['articles']}
         for key in self.edited:
             summary=old_bundle.get('summaries',{}).get(key)
             if summary:bundle.setdefault('summaries',{})[key]=summary
+        for a in saved:
+            if a.news.key in keys and a.news.key not in bundle.get('summaries',{}):
+                summary=old_bundle.get('summaries',{}).get(a.news.key)
+                if summary:bundle.setdefault('summaries',{})[a.news.key]=summary
         old_context=old_bundle.get('context')
-        if old_context and self.edited:
+        if old_context:
             from dataclasses import replace
             context=bundle.get('context') or old_context
-            bundle['context']=replace(context,localized_titles={**context.localized_titles,
-                **{key:title for key,title in old_context.localized_titles.items() if key in self.edited}})
+            def _has_cjk(text): return any('\u4e00'<=ch<='\u9fff' for ch in (text or ''))
+            preserved={}
+            for key,old_title in old_context.localized_titles.items():
+                if key in self.edited:
+                    preserved[key]=old_title
+                elif key in keys and _has_cjk(old_title) and not _has_cjk(context.localized_titles.get(key,'')):
+                    preserved[key]=old_title
+            if preserved:
+                bundle['context']=replace(context,localized_titles={**context.localized_titles,**preserved})
         if manual:
             keys={a.news.key for a in bundle['articles']}
             bundle['articles'].extend(a for a in manual if a.news.key not in keys)
@@ -388,6 +407,8 @@ class NewsWorkspace(QWidget):
         if merged:bundle.setdefault('news_events',{}).update(merged)
         self.script_included.difference_update(merged_sources)
         self.edited.intersection_update(keys)
+        if collected:
+            self._drop_stale_state(keys, source_keys)
         self.apply_narrations(proposals,failures,states)
         if focus:
             position=next((n for n,a in enumerate(self._filtered('articles')) if a.news.key==focus.news.key),None)
@@ -736,6 +757,8 @@ class NewsWorkspace(QWidget):
 
     def refresh(self):
         for name in self._pages:self._render_list(name)
+        self.news_empty_card.setVisible(not self._rows('sources'))
+        self.script_empty_card.setVisible(not self._rows('articles'))
 
     def view_state(self):
         value={}
@@ -756,11 +779,46 @@ class NewsWorkspace(QWidget):
             self._render_list(name,focus=view.get(f'news_{name}_focus'),scroll=view.get(f'news_{name}_scroll',0),
                               fallback=view.get('news_source' if name=='sources' else 'news_article',0))
 
+    def _drop_stale_state(self, keys, source_keys):
+        valid_ids = {news_id(k) for k in (keys | source_keys)}
+        for store in (self.voices, self.narration_failures):
+            for stale_id in [k for k in store if k not in valid_ids]:
+                store.pop(stale_id, None)
+        for stale_key in [k for k in self.script_preferences if k not in keys]:
+            self.script_preferences.pop(stale_key, None)
+        self.included.intersection_update(source_keys)
+        self.script_included.intersection_update(keys)
+        self.edited.intersection_update(keys)
+
+    def prune_out_of_range(self):
+        if not self.bundle:
+            return
+        kept_sources = [a for a in self.bundle.get('source_articles', self.bundle.get('articles', [])) if self.in_edition(a)]
+        kept_articles = [a for a in self.bundle.get('articles', []) if self.in_edition(a)]
+        if len(kept_sources) == len(self.bundle.get('source_articles', [])) and len(kept_articles) == len(self.bundle.get('articles', [])):
+            return
+        self.bundle['source_articles'] = kept_sources
+        self.bundle['articles'] = kept_articles
+        keys = {a.news.key for a in kept_articles}
+        source_keys = {a.news.key for a in kept_sources}
+        for mapping in ('summaries', 'assessments', 'news_events'):
+            if mapping in self.bundle and isinstance(self.bundle[mapping], dict):
+                self.bundle[mapping] = {k: v for k, v in self.bundle[mapping].items() if k in keys or k in source_keys}
+        self._drop_stale_state(keys, source_keys)
+        self._bundle_digest = ''
+        self.selection_revision += 1
+        self.refresh()
+        self.changed.emit()
+
     def _title(self, article):
-        context = self.bundle.get('context')
-        updated=self.editorial_event(article).get('result_title')
-        title=updated or article.news.title
-        return context.localized_titles.get(article.news.key,title) if context and (not updated or article.news.key in self.edited) else title
+        context = self.bundle.get('context') if self.bundle else None
+        updated = self.editorial_event(article).get('result_title')
+        title = updated or article.news.title
+        if context and article.news.key in context.localized_titles:
+            localized = context.localized_titles[article.news.key]
+            if localized and localized.strip():
+                return localized
+        return title
 
     def _summary(self,article):
         summary=self.bundle.get('summaries',{}).get(article.news.key)

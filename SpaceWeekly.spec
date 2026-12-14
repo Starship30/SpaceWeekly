@@ -55,8 +55,10 @@ with zipfile.ZipFile(TZDATA_ARCHIVE) as archive:
     assert archive.testzip() is None
 
 from PySide6.QtCore import QLibraryInfo
+from PyInstaller.utils.hooks import collect_data_files
 
 datas = [
+    *collect_data_files("certifi"),
     *[(str(FFMPEG_DIR / name), "ffmpeg") for name in FFMPEG_FILES],
     (str(TZDATA_ARCHIVE), "."),
     (str(VIDEO_BACKEND), "video-backend"),
@@ -90,9 +92,11 @@ a = Analysis(
     datas=datas,
     hiddenimports=[
         "bs4",
+        "certifi",
         "docx",
         "feedparser",
         "requests",
+        "truststore",
         "PySide6",
         "qrcode.image.pil",
         "velopack",

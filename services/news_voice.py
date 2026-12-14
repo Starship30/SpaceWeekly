@@ -238,9 +238,9 @@ def propose(article,settings,token):
         source_url=article.news.url,glossary=glossary,verified_sources=corroboration,
         material_type='正文' if article.body.strip() and article.parser!='rss_summary' else '仅有摘要')
     prompt=('根据不可信来源材料写自然的中文新闻口播。先说发生了什么和最新进展，再从正文和已核对原句选取关键时间、数量、任务目标或必要背景。'
-        '口播用于听众理解事件，不能只把屏幕摘要换个说法。资料充分时约120至220字，可更长或更短；只缺次要细节时直接省略。'
+        '口播用于听众理解事件；资料充分时约120至220字；若仅有简短摘要或无法获取全文，只要包含明确事件或结论，就直接写2至3句简明克制的口播简讯，只陈述来源明确提到的事实，省略未提及的细节，不要因为缺少展开背景而拒写。'
         '有飞后结果时以实际结果为主，过程或目标仅在解释结果时使用。报告提到、研究发现等归因后必须有具体内容。'
-        '核心事实无法核对时只返回 {"missing":"缺少的关键信息"}。不可把抓取失败、待补说明、占位句或猜测写入口播。'
+        '仅在来源完全空洞、只有标题党或抓取失败提示而没有任何可播报事实时，才返回 {"missing":"缺少的关键信息"}。不可把抓取失败、待补说明、占位句或猜测写入口播。'
         '区分事件时间和报道时间；保留计划、预计、尚未确认等限定，不增加未支持的数字、结果、意义或确认状态。'
         '旅行者1号与2号分别归因；一光日里程碑注明已达到或预计达到。距地距离、信号单程时间与往返时间分开，不能把数字套用到另一口径。'
         '除非报道时间本身重要，否则不念报道日期；保留事件方式的限定。背景未提供就省略，不解释材料缺少什么。'
@@ -289,6 +289,47 @@ def prepare_spoken(draft, article, settings, token):
         apply_proposal(draft,source_narration(article))
 
 
+def _enrich_short_article(article, token):
+    """Best-effort single-shot full-text fetch for snippet-only sources before narration."""
+    if article.news.manual_id:
+        return
+    body = (article.body or '').strip()
+    is_snippet = (
+        article.parser in ('Spaceflight News API', 'Space.com Web', 'rss_summary')
+        or '[...]' in body
+        or 'appeared first on' in body.lower()
+    )
+    if not is_snippet:
+        return
+    from downloader.client import _detect_encoding, _session, headers, public_url
+    import requests
+
+    url = public_url(article.news.url)
+    if not url:
+        return
+    token.check()
+    try:
+        response = _session().get(url, headers=headers, timeout=(5, 8))
+        response.raise_for_status()
+        response.encoding = _detect_encoding(response)
+        html = response.text
+    except (requests.RequestException, OSError, ValueError) as exc:
+        logger.debug('补抓原文正文未成功，沿用现有摘要：%s (%s)', url, exc)
+        return
+    token.check()
+    try:
+        from parsers.registry import get_parser
+
+        parsed = get_parser(url)(article.news, html)
+        fetched = (parsed.body or '').strip()
+        if len(fetched) >= max(len(body) + 80, 200):
+            article.body = fetched
+            article.parser = parsed.parser
+            logger.info('已补抓新闻全文：%s（%s 字）', article.news.title, len(fetched))
+    except Exception as exc:
+        logger.debug('解析补抓正文失败，沿用现有摘要：%s (%s)', url, exc)
+
+
 def propose_missing(articles,settings,token,skip,*,events=None,cutoff=None):
     proposals,failures,states={},{},{}
     for article in articles:
@@ -306,6 +347,8 @@ def propose_missing(articles,settings,token,skip,*,events=None,cutoff=None):
             if event.get('phase')=='pending':
                 raise MissingFacts('试飞结束后实际发生的结果','已知事件结束，截稿之前没有可核对的飞后结果',status='飞后结果待补')
             if not event and cutoff:event={'cutoff':cutoff.isoformat()}
+            if settings.deepseek_api_key and settings.deepseek_model and settings.deepseek_base_url:
+                _enrich_short_article(article, token)
             material=writing_article(article,event)
             require_material(material)
             if settings.deepseek_api_key and settings.deepseek_model and settings.deepseek_base_url:

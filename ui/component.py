@@ -1,9 +1,38 @@
 """Persistent widgets with a small standalone adapter for existing integrations."""
 from PySide6.QtCore import Signal,Qt,QPointF,QRect,QRectF,QUrl
 from PySide6.QtGui import QColor,QFont,QFontMetrics,QImage,QPainter,QPainterPath,QPen,QPolygonF,QTextDocument
-from PySide6.QtWidgets import (QWidget,QDialog,QVBoxLayout,QMessageBox,QLabel,QSizePolicy,
+from PySide6.QtWidgets import (QWidget,QDialog,QVBoxLayout,QHBoxLayout,QMessageBox,QLabel,QPushButton,QSizePolicy,
     QTabWidget,QTextBrowser,QFrame,QStyledItemDelegate,QStyleOptionViewItem,QStyle,QApplication,QAbstractItemView)
-from ui.theme import TYPE_SIZES
+from ui.theme import CARD_PADDING, CONTROL_GAP, TYPE_SIZES
+
+
+class EmptyStateCard(QFrame):
+    """Unified friendly empty-state card with guidance text and an optional action button."""
+
+    def __init__(self, title: str, description: str, action_text: str = "", action=None, parent=None) -> None:
+        super().__init__(parent)
+        self.setObjectName("EmptyStateCard")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(CARD_PADDING, CARD_PADDING, CARD_PADDING, CARD_PADDING)
+        layout.setSpacing(CONTROL_GAP)
+        self.title_label = QLabel(title)
+        self.title_label.setObjectName("SectionTitle")
+        self.title_label.setWordWrap(True)
+        layout.addWidget(self.title_label)
+        self.desc_label = QLabel(description)
+        self.desc_label.setObjectName("MutedText")
+        self.desc_label.setWordWrap(True)
+        layout.addWidget(self.desc_label)
+        self.action_button = None
+        if action_text and action is not None:
+            row = QHBoxLayout()
+            row.setContentsMargins(0, 4, 0, 0)
+            self.action_button = QPushButton(action_text)
+            self.action_button.setAutoDefault(False)
+            self.action_button.clicked.connect(lambda _=False: action())
+            row.addWidget(self.action_button)
+            row.addStretch(1)
+            layout.addLayout(row)
 
 
 class SegmentedTabs(QTabWidget):
@@ -51,8 +80,6 @@ class ContentBrowser(QTextBrowser):
 def detail_icon(name,color):
     image=QImage(24,24,QImage.Format.Format_ARGB32_Premultiplied);image.fill(Qt.GlobalColor.transparent)
     painter=QPainter(image);painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    tint=QColor(color);tint.setAlpha(21)
-    painter.setPen(Qt.PenStyle.NoPen);painter.setBrush(tint);painter.drawRoundedRect(QRectF(0,0,24,24),6,6)
     pen=QPen(QColor(color),1.45);pen.setCapStyle(Qt.PenCapStyle.RoundCap);pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
     painter.setBrush(Qt.BrushStyle.NoBrush);painter.setPen(pen)
     if name=='location':

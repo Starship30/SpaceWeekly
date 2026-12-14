@@ -1,7 +1,9 @@
 beautifulsoup4
+certifi
 feedparser
 python-docx
 PySide6
 requests
 Pillow
+truststore; python_version >= "3.10"
 tzdata; sys_platform == "win32"

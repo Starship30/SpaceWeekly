@@ -1,3 +1,7 @@
+from utils.ssl_setup import configure_ssl
+
+configure_ssl()
+
 import sys
 
 from dependency_check import dependency_message

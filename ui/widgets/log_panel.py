@@ -1,3 +1,5 @@
+from html import escape
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QHBoxLayout
 from PySide6.QtWidgets import QLabel
@@ -14,7 +16,7 @@ class LogPanel(QWidget):
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self.setObjectName("WorkspacePanel")
+        self.setObjectName("CardPanel")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self._build_ui()
 
@@ -24,6 +26,9 @@ class LogPanel(QWidget):
             self.log_view.verticalScrollBar().maximum()
         )
 
+    def append_text(self, message: str) -> None:
+        self.append_html(f"<span>{escape(message)}</span>")
+
     def clear(self) -> None:
         self.log_view.clear()
 
@@ -32,11 +37,11 @@ class LogPanel(QWidget):
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 18, 18, 18)
+        layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(10)
         header = QHBoxLayout()
         title = QLabel(tr("logs"))
-        title.setObjectName("PanelTitle")
+        title.setObjectName("SectionTitle")
         header.addWidget(title)
         header.addStretch(1)
         clear_button = QPushButton(tr("clear.logs"))

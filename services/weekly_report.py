@@ -185,6 +185,13 @@ def generate_weekly(
     selected_articles,events=recommend(selected_articles,[by_key.get(a.news.key,a) for a in parsed_articles if a.news.key not in rejected],
                                        launch_evidence,cutoff,protected=(prepared or {}).get('editorial_protected',[]))
     events.update((prepared or {}).get('editorial_merges',{}))
+    protected_set = set((prepared or {}).get('editorial_protected', []))
+    if protected_set:
+        selected_keys = {a.news.key for a in selected_articles}
+        for article in parsed_articles:
+            if article.news.key in protected_set and article.news.key not in selected_keys and article.news.key not in rejected:
+                selected_articles.append(by_key.get(article.news.key, article))
+                selected_keys.add(article.news.key)
 
     if export_sqlite:
         for article in selected_articles:
@@ -655,37 +662,52 @@ def _localize_selected_titles(
     rule = prompt_value(settings.title_prompt, find_preset(settings.prompt_preset), "title")
     targets = articles
 
-    for start in range(0, len(targets), 10):
+    def _run_batch(batch_articles: list[Article]) -> dict[str, str]:
+        ids = {f"item_{index:03d}": article.news.title for index, article in enumerate(batch_articles)}
+        urls = {f"item_{index:03d}": article.news.key for index, article in enumerate(batch_articles)}
+        contexts = {}
+        for index, article in enumerate(batch_articles):
+            summary = (summaries or {}).get(article.news.key)
+            short_body = article.body[:1200]
+            contexts[f"item_{index:03d}"] = dict(
+                body=short_body,
+                summary=summary.summary if summary else article.news.summary,
+                rule=render_prompt(rule, replace(article, body=short_body)),
+            )
+        translated = translate_titles(
+            ids, settings, cancel_token=cancel_token, custom_prompt=rule, article_contexts=contexts
+        )
+        return {urls[item_id]: dictionary_replace(title, glossary)[0] for item_id, title in translated.items()}
+
+    for start in range(0, len(targets), 5):
         cancel_token.check()
-        batch = targets[start:start + 10]
-        ids = {f"item_{index:03d}": article.news.title for index, article in enumerate(batch)}
-        urls = {f"item_{index:03d}": article.news.key for index, article in enumerate(batch)}
+        batch = targets[start:start + 5]
         api_calls += 1
 
         try:
-            contexts = {}
-            for index, article in enumerate(batch):
-                summary = (summaries or {}).get(article.news.key)
-                contexts[f"item_{index:03d}"] = dict(
-                    body=article.body[:4000],
-                    summary=summary.summary if summary else article.news.summary,
-                    rule=render_prompt(rule, replace(article, body=article.body[:4000])),
-                )
-            translated = translate_titles(ids, settings, cancel_token=cancel_token,
-                                          custom_prompt=rule, article_contexts=contexts)
+            localized.update(_run_batch(batch))
         except TaskCancelledError:
             raise
         except Exception as exc:
-            logger.error(
-                "标题生成失败，保留原始标题：%s",
+            logger.warning(
+                "批量标题生成失败（%s 条），切换单条重试：%s",
+                len(batch),
                 exc,
-                exc_info=True,
                 extra={"model": settings.deepseek_model},
             )
-            continue
-
-        for item_id, title in translated.items():
-            localized[urls[item_id]] = dictionary_replace(title,glossary)[0]
+            for article in batch:
+                cancel_token.check()
+                api_calls += 1
+                try:
+                    localized.update(_run_batch([article]))
+                except TaskCancelledError:
+                    raise
+                except Exception as single_exc:
+                    logger.error(
+                        "单条标题生成失败，保留原始标题：%s",
+                        single_exc,
+                        extra={"model": settings.deepseek_model},
+                    )
 
     return localized, api_calls
 

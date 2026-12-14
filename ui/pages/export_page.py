@@ -16,13 +16,15 @@ from PySide6.QtWidgets import (
 )
 
 from i18n import tr
-from ui.theme import WORKSPACE_GAP
+from ui.component import EmptyStateCard
+from ui.theme import CARD_PADDING, CONTROL_GAP, WORKSPACE_GAP
 
 
 class ExportPage(QWidget):
     """Export step: edition summary, output folder, MP4 export, Word/Markdown, and results."""
 
     review_script_requested = Signal()
+    go_materials_requested = Signal()
     configure_voice_requested = Signal()
     choose_output_requested = Signal()
     export_complete_requested = Signal()
@@ -42,15 +44,16 @@ class ExportPage(QWidget):
 
         page = QWidget()
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setContentsMargins(0, 0, 8, 20)
         layout.setSpacing(WORKSPACE_GAP)
 
         # 1. Edition summary & voice readiness card
         review = QWidget()
-        review.setObjectName("WorkspacePanel")
+        review.setObjectName("CardPanel")
+        review.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         review_box = QVBoxLayout(review)
-        review_box.setContentsMargins(16, 12, 16, 12)
-        review_box.setSpacing(8)
+        review_box.setContentsMargins(CARD_PADDING, CARD_PADDING, CARD_PADDING, CARD_PADDING)
+        review_box.setSpacing(CONTROL_GAP)
         self.export_hint = QLabel()
         self.export_hint.setObjectName("SectionTitle")
         self.export_hint.setWordWrap(True)
@@ -73,14 +76,23 @@ class ExportPage(QWidget):
         voice_btn = self._btn("production.configure_voice", self.configure_voice_requested.emit, voice_row)
         voice_btn.setObjectName("TextButton")
         review_box.addWidget(self.export_voice_row)
+        self.empty_scope_card = EmptyStateCard(
+            "当前尚未勾选任何新闻或发射内容",
+            "请先返回「资料」或「稿件」页选择本期要播报的内容，再回来一键导出整期视频。",
+            "前往资料页",
+            self.go_materials_requested.emit,
+        )
+        self.empty_scope_card.hide()
+        review_box.addWidget(self.empty_scope_card)
         layout.addWidget(review)
 
         # 2. Output destination & export actions card
         output = QWidget()
-        output.setObjectName("WorkspacePanel")
+        output.setObjectName("CardPanel")
+        output.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         output_box = QVBoxLayout(output)
-        output_box.setContentsMargins(16, 12, 16, 12)
-        output_box.setSpacing(8)
+        output_box.setContentsMargins(CARD_PADDING, CARD_PADDING, CARD_PADDING, CARD_PADDING)
+        output_box.setSpacing(CONTROL_GAP)
 
         path_row = QHBoxLayout()
         path_label = QLabel(tr("video.output"))
@@ -130,9 +142,10 @@ class ExportPage(QWidget):
 
         # 3. Output results list card
         results = QWidget()
-        results.setObjectName("WorkspacePanel")
+        results.setObjectName("CardPanel")
+        results.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         results_box = QVBoxLayout(results)
-        results_box.setContentsMargins(16, 10, 16, 12)
+        results_box.setContentsMargins(CARD_PADDING, CARD_PADDING, CARD_PADDING, CARD_PADDING)
         results_bar = QHBoxLayout()
         self.result_title = QLabel("本期成果")
         self.result_title.setObjectName("SectionTitle")

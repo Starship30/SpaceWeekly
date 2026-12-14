@@ -48,11 +48,11 @@ class CacheMaintenancePanel(QWidget):
 
     def active(self):
         p=self.workspace
-        return any((p.worker,p.aux_worker,getattr(p,'image_worker',None),getattr(getattr(p,'updates',None),'worker',None),p.roundup.worker,p.cards.worker,p.intro.worker,p.intro.preview_worker,p.downloads.worker,p.voice_setup.worker))
+        return any((p.worker,getattr(p.controller,'aux_worker',None),getattr(p.controller,'image_worker',None),getattr(getattr(p,'updates',None),'worker',None),p.roundup.worker,p.intro.worker,p.intro.preview_worker,p.downloads.worker,p.voice_setup.worker))
 
     def references(self):
         p=self.workspace;extra=[p.content_state()]
-        if hasattr(p,'preview_player'):extra.append(p.preview_player.source().toLocalFile())
+        if getattr(p,'preview_player',None):extra.append(p.preview_player.source().toLocalFile())
         return extra
 
     def playback(self):
